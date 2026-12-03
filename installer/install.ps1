@@ -4,10 +4,17 @@ param(
     [string]$Server,
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$')]
-    [string]$Token
+    [string]$Token,
+    [string]$Assets
 )
 $ErrorActionPreference = 'Stop'
 $release = 'https://github.com/baixiaoshengofficial/SubscribeManager-Agent/releases/download/@VERSION@'
+if ($Assets) {
+    if (!$Assets.StartsWith($Server + '/api/agent-install/', [StringComparison]::Ordinal)) {
+        throw 'Use the installation address from your SubscribeManager.'
+    }
+    $release = $Assets
+}
 $target = switch ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()) {
     'X64' { 'windows-amd64' }
     'Arm64' { 'windows-arm64' }

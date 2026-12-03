@@ -12,5 +12,6 @@ chmod +x dist/install.sh dist/subscribemanager-agent.init
 (
   cd dist
   sha256sum subscribemanager-agent-* subscribemanager-agent.init > SHA256SUMS
-  tar czf agent-artifacts.tar.gz manifest.json subscribemanager-agent-* subscribemanager-agent.init
+  tar czf agent-artifacts.tar.gz manifest.json SHA256SUMS install.sh install.ps1 \
+    subscribemanager-agent-* subscribemanager-agent.init
 )

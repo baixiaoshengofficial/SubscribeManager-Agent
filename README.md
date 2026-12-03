@@ -38,13 +38,13 @@ logread -e subscribemanager-agent
 
 ## 开发
 
-使用 Go 1.24 或更新版本。运行 `go run ./cmd/build` 生成各架构的可执行文件和清单。运行 `cd agent && go test ./...` 执行测试。
+使用 Go 1.24 或更新版本。运行 `go run ./cmd/build` 生成各架构的可执行文件和清单。运行 `go test ./...` 执行测试。
 
 ## 一键安装
 
 在 SubscribeManager 的「Agent 管理」创建记录。根据目标设备的系统复制一条命令，在该设备上运行。脚本识别处理器架构、校验下载内容，并注册启动项。Windows 使用登录任务，macOS 使用 LaunchAgent，支持 systemd 的 Linux 使用用户服务，OpenWrt 使用 procd。没有用户 systemd 的 Linux 会启动后台进程，重启后可重新执行安装命令。
 
-配对令牌由 SubscribeManager 生成并保存在设备本地。重新安装时请在管理页获取新命令。管理页删除记录后设备的旧令牌会失效。
+安装命令可通过 SubscribeManager 站点下载发布文件，也可以从 GitHub 发布页运行安装脚本。配对令牌由 SubscribeManager 生成并保存在设备本地。重新安装时请在管理页获取新命令。管理页删除记录后设备的旧令牌会失效。
 
 ## 发布
 

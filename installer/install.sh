@@ -4,11 +4,13 @@ set -eu
 release='https://github.com/baixiaoshengofficial/SubscribeManager-Agent/releases/download/@VERSION@'
 server=
 token=
+assets=
 while [ "$#" -gt 0 ]; do
   [ "$#" -ge 2 ] || { echo "Missing argument for $1" >&2; exit 1; }
   case "$1" in
     --server) server=$2 ;;
     --token) token=$2 ;;
+    --assets) assets=$2 ;;
     *) echo "Unknown argument $1" >&2; exit 1 ;;
   esac
   shift 2
@@ -22,6 +24,13 @@ printf '%s\n' "$token" | LC_ALL=C grep -Exq '[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}' |
   echo "Use the installation command from Agent 管理." >&2
   exit 1
 }
+
+if [ -n "$assets" ]; then
+  case "$assets" in
+    "$server"/api/agent-install/*) release=$assets ;;
+    *) echo "Use the installation address from your SubscribeManager." >&2; exit 1 ;;
+  esac
+fi
 
 fetch() {
   if command -v curl >/dev/null 2>&1; then
