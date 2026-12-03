@@ -12,6 +12,8 @@ Agent 会优先使用已安装的 Mihomo。可以用 `--mihomo` 指定路径，�
 
 长期运行时，可以把配对令牌放在仅运行 Agent 的账号可读的文件中，并用 `--token-file` 启动。Agent 主动连接 SubscribeManager 的 HTTPS 地址，断线会自动重连。
 
+测速由 Agent 通过节点访问 HTTPS 响应探测地址。使用 Tailscale 地址或 MagicDNS 名称的节点时，运行 Agent 的设备应通过系统隧道加入 tailnet。Agent 从本机 Tailscale 客户端读取对端地址。
+
 ## OpenWrt 开机启动
 
 运行 `uname -m` 查看路由器架构。需要手动安装时，下载对应 Agent 和发布页提供的开机启动脚本，将它们复制到路由器上的 `/usr/bin/subscribemanager-agent` 和 `/etc/init.d/subscribemanager-agent`。

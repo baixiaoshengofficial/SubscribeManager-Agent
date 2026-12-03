@@ -49,7 +49,8 @@ func (r Runner) Measure(ctx context.Context, proxies []map[string]any) ([]Readin
 	secret := hex.EncodeToString(key)
 	config := map[string]any{
 		"external-controller": addr, "secret": secret, "allow-lan": false, "log-level": "error",
-		"unified-delay": true, "tun": map[string]bool{"enable": false}, "proxies": proxies, "rules": []string{"MATCH,DIRECT"},
+		"unified-delay": true, "ipv6": true, "tun": map[string]bool{"enable": false},
+		"proxies": proxies, "rules": []string{"MATCH,DIRECT"},
 	}
 	content, err := json.Marshal(config)
 	if err != nil {

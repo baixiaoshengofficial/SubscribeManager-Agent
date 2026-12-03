@@ -54,25 +54,33 @@ type addressResult struct {
 	status string
 }
 
-func resolve(ctx context.Context, host string, local map[netip.Addr]bool) addressResult {
+func resolve(ctx context.Context, host string, local map[netip.Addr]bool, peers func() tailnetPeers) addressResult {
 	var addresses []netip.Addr
 	if parsed, err := netip.ParseAddr(host); err == nil {
 		addresses = []netip.Addr{parsed}
 	} else {
-		if !strings.Contains(host, ".") || strings.ContainsAny(host, "/\\@:#?% \t\r\n") || len(host) > 253 {
+		if strings.ContainsAny(host, "/\\@:#?% \t\r\n") || len(host) > 253 {
 			return addressResult{status: "restricted"}
 		}
-		query, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		var err error
-		addresses, err = net.DefaultResolver.LookupNetIP(query, "ip", host)
-		if err != nil {
-			return addressResult{status: "unreachable"}
+		name := strings.TrimSuffix(strings.ToLower(host), ".")
+		if !strings.Contains(name, ".") || strings.HasSuffix(name, ".ts.net") {
+			addresses = peers().names[name]
+		}
+		if len(addresses) == 0 {
+			if !strings.Contains(name, ".") {
+				return addressResult{status: "restricted"}
+			}
+			query, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			addresses, err = net.DefaultResolver.LookupNetIP(query, "ip", host)
+			if err != nil {
+				return addressResult{status: "unreachable"}
+			}
 		}
 	}
 	var ipv6 netip.Addr
 	for _, ip := range addresses {
-		if !publicAddress(ip) || local[ip] {
+		if local[ip] || !(publicAddress(ip) || (tailnetAddress(ip) && peers().addresses[ip])) {
 			continue
 		}
 		if ip.Is4() {
@@ -94,6 +102,7 @@ func performJob(ctx context.Context, targets []target, measure measureFunc) ([]r
 	}
 	seen := make(map[int64]bool)
 	local := interfaceIPs()
+	peers := sync.OnceValue(func() tailnetPeers { return localTailnet(ctx) })
 	results := make([]result, 0, len(targets))
 	// Each distinct hostname is resolved once, in parallel within the job limit.
 	pending := make(map[string]*addressResult)
@@ -127,7 +136,7 @@ func performJob(ctx context.Context, targets []target, measure measureFunc) ([]r
 		lookups.Add(1)
 		go func() {
 			defer lookups.Done()
-			*address = resolve(ctx, host, local)
+			*address = resolve(ctx, host, local, peers)
 		}()
 	}
 	lookups.Wait()

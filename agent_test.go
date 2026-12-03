@@ -58,3 +58,48 @@ func TestProbeUsesValidatedAddresses(t *testing.T) {
 		t.Fatalf("results = %+v, err = %v, original = %+v", got, err, original)
 	}
 }
+
+func TestProbeAcceptsOnlyKnownTailnetPeers(t *testing.T) {
+	peers := parseTailnet([]byte(`{
+		"BackendState": "Running", "TUN": true,
+		"Peer": {
+			"first": {"DNSName": "router.home.ts.net.", "TailscaleIPs": ["100.83.10.11", "fd7a:115c:a1e0::11"]},
+			"second": {"DNSName": "router.other.ts.net.", "TailscaleIPs": ["100.83.10.12"]},
+			"third": {"DNSName": "proxy.home.ts.net.", "TailscaleIPs": ["100.83.10.13"]},
+			"services": {"TailscaleIPs": ["100.100.100.100", "fd7a:115c:a1e0::53", "192.168.10.2"]}
+		}
+	}`))
+	local := map[netip.Addr]bool{netip.MustParseAddr("100.83.10.12"): true}
+	for _, entry := range []struct{ host, accepted string }{
+		{"100.83.10.11", "100.83.10.11"},
+		{"fd7a:115c:a1e0::11", "fd7a:115c:a1e0::11"},
+		{"ROUTER.home.ts.net.", "100.83.10.11"},
+		{"proxy", "100.83.10.13"},
+		{"router", ""},
+		{"100.83.10.12", ""},
+		{"100.83.10.14", ""},
+		{"100.100.100.100", ""},
+		{"fd7a:115c:a1e0::53", ""},
+		{"192.168.10.2", ""},
+	} {
+		got := resolve(context.Background(), entry.host, local, func() tailnetPeers { return peers })
+		if !got.ip.IsValid() && entry.accepted == "" && got.status == "restricted" {
+			continue
+		}
+		if got.ip.String() != entry.accepted {
+			t.Errorf("%s resolved to %v, want %q", entry.host, got, entry.accepted)
+		}
+	}
+}
+
+func TestTailnetNeedsSystemTunnel(t *testing.T) {
+	for _, state := range []string{
+		`"BackendState":"Stopped","TUN":true`,
+		`"BackendState":"Running","TUN":false`,
+	} {
+		peers := parseTailnet([]byte(`{` + state + `,"Peer":{"peer":{"TailscaleIPs":["100.83.10.11"]}}}`))
+		if len(peers.addresses) != 0 {
+			t.Fatalf("tailnet addresses available with %s", state)
+		}
+	}
+}
