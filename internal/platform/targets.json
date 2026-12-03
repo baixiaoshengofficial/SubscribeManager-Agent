@@ -1,0 +1,16 @@
+[
+  {"id":"windows-amd64","os":"windows","arch":"amd64","label":"Windows x86-64","coreAsset":"windows-amd64-v1","sha256":"703e325bfeee582f874b06d054eaae55ab7c194645d1835411685aafa85da5ea"},
+  {"id":"windows-arm64","os":"windows","arch":"arm64","label":"Windows ARM64","coreAsset":"windows-arm64","sha256":"076cb04a21377675bcf009b8d1dd83006ce2464aa537e37bce1faf6d3504f554"},
+  {"id":"darwin-amd64","os":"darwin","arch":"amd64","label":"macOS Intel","coreAsset":"darwin-amd64-v1","sha256":"84af3a9ffd4699e02f14b89859c58b4fc380f6a2135037c6e88e6822347ae657"},
+  {"id":"darwin-arm64","os":"darwin","arch":"arm64","label":"macOS Apple 芯片","coreAsset":"darwin-arm64","sha256":"1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c"},
+  {"id":"linux-amd64","os":"linux","arch":"amd64","label":"x86-64","openwrt":true,"coreAsset":"linux-amd64-v1","sha256":"0c07340a01408d033dda4088ea2a4c1e4d82aeed7b2f84f7c046e93b6ff3290c"},
+  {"id":"linux-arm64","os":"linux","arch":"arm64","label":"ARM64（aarch64）","openwrt":true,"coreAsset":"linux-arm64","sha256":"daaf78a6240a282cdfd75bcbf98fe321f6bd52765cc29e79f344191198f0b50f"},
+  {"id":"linux-armv5","os":"linux","arch":"arm","variant":"5","label":"ARMv5","openwrt":true,"coreAsset":"linux-armv5","sha256":"ff8aad1070774531e42e84edf60634ec9f24945d71caf9806da7788cf85c849d"},
+  {"id":"linux-armv6","os":"linux","arch":"arm","variant":"6","label":"ARMv6","openwrt":true,"coreAsset":"linux-armv6","sha256":"f94f85f14056b5e2cfcea6faf40236dd4f2b785f8780ed4cf91eb56379ba8f2d"},
+  {"id":"linux-armv7","os":"linux","arch":"arm","variant":"7","label":"ARMv7","openwrt":true,"coreAsset":"linux-armv7","sha256":"aa5e51572e29ce22ace7b6e28e611e1f1f635210d76420d161ce12a5431bf93e"},
+  {"id":"linux-mips","os":"linux","arch":"mips","variant":"softfloat","label":"MIPS（大端，软浮点）","openwrt":true,"coreAsset":"linux-mips-softfloat","sha256":"e6c5ccba9ff1a6e20e313d13b0d36c1b322ed51de91ba771e77a962d3c8ac915"},
+  {"id":"linux-mipsle","os":"linux","arch":"mipsle","variant":"softfloat","label":"MIPS（小端，软浮点）","openwrt":true,"coreAsset":"linux-mipsle-softfloat","sha256":"b34bbb86196c32915abf4a5b361c11218ea1da4344a353768f570e79f69d2c04"},
+  {"id":"linux-mips64","os":"linux","arch":"mips64","label":"MIPS64（大端）","openwrt":true,"coreAsset":"linux-mips64","sha256":"452ad7b5d426d7e262f186ca2b459cb245a75404c88285e7acdd557820992af2"},
+  {"id":"linux-mips64le","os":"linux","arch":"mips64le","label":"MIPS64（小端）","openwrt":true,"coreAsset":"linux-mips64le","sha256":"106ff2e95a8e3a0debfa8a96d0baa3d98f44ad826918c6a8e5a17aaf5c05dd06"},
+  {"id":"linux-riscv64","os":"linux","arch":"riscv64","label":"RISC-V 64","openwrt":true,"coreAsset":"linux-riscv64","sha256":"0778b1f9c3449be12071c5f5c59b7599009158d0ebe92856f5f3d81f22704d62"}
+]

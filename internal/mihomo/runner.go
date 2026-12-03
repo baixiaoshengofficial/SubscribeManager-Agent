@@ -1,0 +1,162 @@
+package mihomo
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+)
+
+const DefaultTestURL = "https://cp.cloudflare.com/generate_204"
+
+type Reading struct {
+	Status string `json:"status"`
+	MS     int    `json:"ms,omitempty"`
+}
+
+type Runner struct {
+	Binary  string
+	TestURL string
+}
+
+func (r Runner) Measure(ctx context.Context, proxies []map[string]any) ([]Reading, error) {
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	dir, err := os.MkdirTemp("", "sm-agent-probe-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	addr, err := controllerAddress()
+	if err != nil {
+		return nil, err
+	}
+	key := make([]byte, 24)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	secret := hex.EncodeToString(key)
+	config := map[string]any{
+		"external-controller": addr, "secret": secret, "allow-lan": false, "log-level": "error",
+		"unified-delay": true, "tun": map[string]bool{"enable": false}, "proxies": proxies, "rules": []string{"MATCH,DIRECT"},
+	}
+	content, err := json.Marshal(config)
+	if err != nil {
+		return nil, err
+	}
+	file := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(file, content, 0o600); err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(runCtx, r.Binary, "-d", dir, "-f", file)
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	defer func() { stop(); <-done }()
+	httpClient := &http.Client{Transport: &http.Transport{}}
+	defer httpClient.CloseIdleConnections()
+	request := func(ctx context.Context, endpoint string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+endpoint, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+secret)
+		return httpClient.Do(req)
+	}
+	readyCtx, finishReady := context.WithTimeout(runCtx, 6*time.Second)
+	defer finishReady()
+	if err := awaitController(readyCtx, done, request); err != nil {
+		return nil, err
+	}
+	target := r.TestURL
+	if target == "" {
+		target = DefaultTestURL
+	}
+	values := make([]Reading, len(proxies))
+	var wg sync.WaitGroup
+	for i, proxy := range proxies {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			name, _ := proxy["name"].(string)
+			values[i] = measureOne(runCtx, request, name, target)
+		}()
+	}
+	wg.Wait()
+	return values, nil
+}
+
+type requester func(context.Context, string) (*http.Response, error)
+
+func awaitController(ctx context.Context, done <-chan struct{}, request requester) error {
+	ticker := time.NewTicker(120 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		attempt, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
+		res, err := request(attempt, "/version")
+		if err == nil {
+			res.Body.Close()
+			if res.StatusCode == http.StatusOK {
+				cancel()
+				return nil
+			}
+		}
+		cancel()
+		select {
+		case <-ctx.Done():
+			return errors.New("Mihomo 未在规定时间内启动")
+		case <-done:
+			return errors.New("Mihomo 已退出，无法开始测速")
+		case <-ticker.C:
+		}
+	}
+}
+
+func measureOne(ctx context.Context, request requester, name, target string) Reading {
+	ctx, cancel := context.WithTimeout(ctx, 6500*time.Millisecond)
+	defer cancel()
+	params := url.Values{"url": {target}, "timeout": {"5000"}, "expected": {"204"}}
+	res, err := request(ctx, "/proxies/"+url.PathEscape(name)+"/delay?"+params.Encode())
+	if errors.Is(err, context.DeadlineExceeded) {
+		return Reading{Status: "timeout"}
+	}
+	if err != nil {
+		return Reading{Status: "unreachable"}
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusGatewayTimeout {
+		return Reading{Status: "timeout"}
+	}
+	if res.StatusCode != http.StatusOK {
+		return Reading{Status: "unreachable"}
+	}
+	var payload struct {
+		Delay int `json:"delay"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&payload); err != nil || payload.Delay <= 0 {
+		return Reading{Status: "unreachable"}
+	}
+	return Reading{Status: "ok", MS: payload.Delay}
+}
+
+func controllerAddress() (string, error) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	return "127.0.0.1:" + strconv.Itoa(port), listener.Close()
+}

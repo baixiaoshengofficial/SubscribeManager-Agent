@@ -1,0 +1,51 @@
+# 测速 Agent
+
+在 SubscribeManager 的「Agent 管理 → 添加 Agent」创建配对记录，在执行测速的设备上运行网页生成的安装命令。Agent 显示在线后，浏览器可以测延迟、查看结果和排序。关闭浏览器后 Agent 仍可保持连接。
+
+| 系统 | 可用架构 |
+| --- | --- |
+| Windows | x86-64、ARM64 |
+| macOS | Intel、Apple 芯片 |
+| Linux / OpenWrt | x86-64、ARM64、ARMv5/v6/v7、MIPS/MIPSEL（软浮点）、MIPS64/MIPS64EL、RISC-V 64 |
+
+Agent 会优先使用已安装的 Mihomo。可以用 `--mihomo` 指定路径，或在 OpenWrt 上使用已有的 OpenClash 内核。否则首次启动会从 Mihomo 的正式发布页下载对应内核并校验 SHA256。Agent 为测速单独启动临时内核进程，控制接口绑定到本机，TUN 关闭。
+
+长期运行时，可以把配对令牌放在仅运行 Agent 的账号可读的文件中，并用 `--token-file` 启动。Agent 主动连接 SubscribeManager 的 HTTPS 地址，断线会自动重连。
+
+## OpenWrt 开机启动
+
+运行 `uname -m` 查看路由器架构。需要手动安装时，下载对应 Agent 和发布页提供的开机启动脚本，将它们复制到路由器上的 `/usr/bin/subscribemanager-agent` 和 `/etc/init.d/subscribemanager-agent`。
+
+在 `/etc/config/subscribemanager-agent` 填写服务器地址和令牌文件路径：
+
+```text
+config agent 'main'
+    option server 'https://subscribe.example.com'
+    option token_file '/etc/subscribemanager-agent.token'
+```
+
+把网页命令中 `--token` 的值写入令牌文件，然后启用服务：
+
+```sh
+chmod 600 /etc/subscribemanager-agent.token
+chmod 755 /usr/bin/subscribemanager-agent /etc/init.d/subscribemanager-agent
+/etc/init.d/subscribemanager-agent enable
+/etc/init.d/subscribemanager-agent start
+logread -e subscribemanager-agent
+```
+
+未安装内核时，配置中可通过 `option data_dir` 指定有足够空间的缓存目录。默认使用 `/tmp/subscribemanager-agent`，重启后需要重新下载；可通过 `option mihomo` 使用已有内核。
+
+## 开发
+
+使用 Go 1.24 或更新版本。运行 `go run ./cmd/build` 生成各架构的可执行文件和清单。运行 `cd agent && go test ./...` 执行测试。
+
+## 一键安装
+
+在 SubscribeManager 的「Agent 管理」创建记录。根据目标设备的系统复制一条命令，在该设备上运行。脚本识别处理器架构、校验下载内容，并注册启动项。Windows 使用登录任务，macOS 使用 LaunchAgent，支持 systemd 的 Linux 使用用户服务，OpenWrt 使用 procd。没有用户 systemd 的 Linux 会启动后台进程，重启后可重新执行安装命令。
+
+配对令牌由 SubscribeManager 生成并保存在设备本地。重新安装时请在管理页获取新命令。管理页删除记录后设备的旧令牌会失效。
+
+## 发布
+
+推送形如 `v0.1.0` 的标签后，GitHub Actions 会从同一个提交构建安装脚本、原生 Agent 和校验文件。也可在 Linux 上运行 `./installer/package.sh v0.1.0`，获取 `dist/` 下的发布文件。
