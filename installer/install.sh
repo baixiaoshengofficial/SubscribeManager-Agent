@@ -104,10 +104,22 @@ if [ "$profile" = OpenWrt ]; then
   uci set "subscribemanager-agent.main.server=$server"
   uci set subscribemanager-agent.main.token_file=/etc/subscribemanager-agent.token
   uci commit subscribemanager-agent
-  /etc/init.d/subscribemanager-agent enable
-  /etc/init.d/subscribemanager-agent restart
-  echo "Agent service installed. Logs are available with logread -e subscribemanager-agent."
-  exit 0
+  service=/etc/init.d/subscribemanager-agent
+  "$service" enable
+  # procd starts a new service and reloads a registered service whose files changed.
+  if ! "$service" start; then
+    echo "Agent service could not start. Run: logread -e subscribemanager-agent" >&2
+    exit 1
+  fi
+  for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    if "$service" running; then
+      echo "Agent service is running. Check its online status in SubscribeManager."
+      exit 0
+    fi
+    sleep 1
+  done
+  echo "Agent service did not stay running. Run: logread -e subscribemanager-agent" >&2
+  exit 1
 fi
 
 if [ "$profile" = Darwin ]; then

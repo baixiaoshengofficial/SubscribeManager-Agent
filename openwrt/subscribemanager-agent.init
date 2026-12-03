@@ -2,6 +2,7 @@
 
 START=95
 USE_PROCD=1
+AGENT_BIN=/usr/bin/subscribemanager-agent
 
 start_service() {
 	local server token_file data_dir mihomo
@@ -18,9 +19,9 @@ start_service() {
 	}
 
 	procd_open_instance
-	procd_set_param command /usr/bin/subscribemanager-agent --server "$server" --token-file "$token_file" --data-dir "$data_dir"
+	procd_set_param command "$AGENT_BIN" --server "$server" --token-file "$token_file" --data-dir "$data_dir"
 	[ -z "$mihomo" ] || procd_append_param command --mihomo "$mihomo"
-	procd_set_param file "$token_file"
+	procd_set_param file "$AGENT_BIN" "$token_file"
 	procd_set_param respawn 3600 10 5
 	procd_set_param stdout 1
 	procd_set_param stderr 1
