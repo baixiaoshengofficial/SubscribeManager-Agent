@@ -72,6 +72,7 @@ func connectForever(ctx context.Context, endpoint, ticket string, runner mihomo.
 		dial, cancel := context.WithTimeout(ctx, 12*time.Second)
 		conn, res, err := websocket.Dial(dial, endpoint, &websocket.DialOptions{
 			HTTPClient: client, Subprotocols: []string{protocol, "key." + ticket},
+			HTTPHeader: http.Header{"X-Subscribe-Manager-Agent-Version": {agentVersion}},
 		})
 		cancel()
 		if err == nil {

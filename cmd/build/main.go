@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -32,16 +33,20 @@ func main() {
 	out := flag.String("out", "dist", "output directory")
 	only := flag.String("target", "", "space-separated target IDs (default: all)")
 	parallel := flag.Int("jobs", min(4, runtime.NumCPU()), "concurrent cross builds")
+	version := flag.String("version", "dev", "Agent release version")
 	flag.Parse()
 	if *parallel < 1 {
 		log.Fatal("jobs must be positive")
 	}
-	if err := buildAll(*out, strings.Fields(*only), *parallel); err != nil {
+	if *version != "dev" && !regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(*version) {
+		log.Fatal("version must be dev or a release tag such as v0.1.4")
+	}
+	if err := buildAll(*out, strings.Fields(*only), *parallel, *version); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func buildAll(out string, filter []string, parallel int) error {
+func buildAll(out string, filter []string, parallel int, version string) error {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
@@ -75,7 +80,7 @@ func buildAll(out string, filter []string, parallel int) error {
 		go func() {
 			defer wait.Done()
 			defer func() { <-slots }()
-			item, err := build(stage, target)
+			item, err := build(stage, target, version)
 			if err != nil {
 				failures <- err
 				return
@@ -107,9 +112,10 @@ func buildAll(out string, filter []string, parallel int) error {
 	return os.Rename(filepath.Join(stage, "manifest.json"), filepath.Join(out, "manifest.json"))
 }
 
-func build(stage string, target platform.Target) (artifact, error) {
+func build(stage string, target platform.Target, version string) (artifact, error) {
 	file := filepath.Join(stage, target.Filename())
-	cmd := exec.Command("go", "build", "-p", "2", "-trimpath", "-ldflags", "-s -w -X main.targetID="+target.ID, "-o", file, ".")
+	linkerFlags := "-s -w -X main.targetID=" + target.ID + " -X main.agentVersion=" + version
+	cmd := exec.Command("go", "build", "-p", "2", "-trimpath", "-ldflags", linkerFlags, "-o", file, ".")
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+target.OS, "GOARCH="+target.Arch)
 	switch target.Arch {

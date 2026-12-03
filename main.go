@@ -18,6 +18,7 @@ import (
 )
 
 var targetID string
+var agentVersion = "dev"
 
 func main() {
 	log.SetFlags(0)
@@ -42,7 +43,7 @@ func run(ctx context.Context) error {
 		return err
 	}
 	if *version {
-		fmt.Printf("SubscribeManager Agent %s · Mihomo %s\n", target.ID, platform.CoreVersion)
+		fmt.Printf("SubscribeManager Agent %s (%s) · Mihomo %s\n", agentVersion, target.ID, platform.CoreVersion)
 		return nil
 	}
 	if *token != "" && *tokenFile != "" {
