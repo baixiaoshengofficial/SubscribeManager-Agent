@@ -163,8 +163,9 @@ func measureProxy(ctx context.Context, request requester, name string, targets [
 func measureOne(ctx context.Context, request requester, name, target string) Reading {
 	ctx, cancel := context.WithTimeout(ctx, 6500*time.Millisecond)
 	defer cancel()
+	proxyPath := "/proxies/" + url.PathEscape(name)
 	params := url.Values{"url": {target}, "timeout": {"5000"}, "expected": {"204"}}
-	res, err := request(ctx, "/proxies/"+url.PathEscape(name)+"/delay?"+params.Encode())
+	res, err := request(ctx, proxyPath+"/delay?"+params.Encode())
 	if errors.Is(err, context.DeadlineExceeded) {
 		return Reading{Status: "timeout"}
 	}
@@ -184,7 +185,30 @@ func measureOne(ctx context.Context, request requester, name, target string) Rea
 	if err := json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&payload); err != nil || payload.Delay <= 0 {
 		return Reading{Status: "unreachable"}
 	}
+	if rejectedByProbe(ctx, request, proxyPath, target) {
+		return Reading{Status: "unreachable"}
+	}
 	return Reading{Status: "ok", MS: payload.Delay}
+}
+
+// Mihomo can return elapsed milliseconds even when the response status did not
+// match expected. The per-URL state records whether the probe passed.
+func rejectedByProbe(ctx context.Context, request requester, path, target string) bool {
+	res, err := request(ctx, path)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	var state struct {
+		Extra map[string]struct {
+			Alive *bool `json:"alive"`
+		} `json:"extra"`
+	}
+	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&state) != nil {
+		return false
+	}
+	alive := state.Extra[target].Alive
+	return alive != nil && !*alive
 }
 
 func controllerAddress() (string, error) {

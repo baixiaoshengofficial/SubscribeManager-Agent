@@ -23,9 +23,13 @@ func TestMeasureTriesAnotherProbeURL(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
+		if !strings.HasSuffix(u.Path, "/delay") {
+			const state = `{"extra":{"https://cp.cloudflare.com/generate_204":{"alive":false},"https://www.gstatic.com/generate_204":{"alive":true}}}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(state))}, nil
+		}
 		targets = append(targets, u.Query().Get("url"))
 		if len(targets) == 1 {
-			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"delay":19}`))}, nil
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"delay":48}`))}, nil
 	}
