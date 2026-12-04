@@ -138,7 +138,7 @@ func resolve(ctx context.Context, host string, policy addressPolicy) addressResu
 	return addressResult{ips: allowed}
 }
 
-func performJob(ctx context.Context, targets []target, measure measureFunc, private map[netip.Addr]bool) ([]result, error) {
+func performJob(ctx context.Context, targets []target, method string, measure measureFunc, private map[netip.Addr]bool) ([]result, error) {
 	if len(targets) == 0 || len(targets) > 16 {
 		return nil, errors.New("测速任务格式不正确")
 	}
@@ -168,6 +168,13 @@ func performJob(ctx context.Context, targets []target, measure measureFunc, priv
 			port < 1 || port > 65535 || math.Trunc(port) != port || dialer {
 			results = append(results, result{target.NodeID, mihomo.Reading{Status: "invalid"}})
 			continue
+		}
+		if method == methodTCP {
+			transport, _ := target.Proxy["network"].(string)
+			if kind == "tuic" || kind == "hysteria2" || transport == "quic" || transport == "kcp" {
+				results = append(results, result{target.NodeID, mihomo.Reading{Status: "unsupported"}})
+				continue
+			}
 		}
 		pending[host] = new(addressResult)
 		candidates = append(candidates, candidate{target, host, kind})

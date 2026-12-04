@@ -45,6 +45,7 @@ func TestMeasureWithMihomo(t *testing.T) {
 		t.Skip("set MIHOMO_TEST_BIN to exercise a real Mihomo process")
 	}
 	var requests atomic.Int32
+	var downloads atomic.Int32
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect {
 			w.WriteHeader(http.StatusBadRequest)
@@ -62,10 +63,20 @@ func TestMeasureWithMihomo(t *testing.T) {
 		}
 		for {
 			check, err := http.ReadRequest(buf.Reader)
-			if err != nil || check.URL.Path != "/generate_204" {
+			if err != nil {
 				return
 			}
 			check.Body.Close()
+			if check.URL.Path == "/download" {
+				downloads.Add(1)
+				body := strings.Repeat("a", 64000)
+				fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+				_ = buf.Flush()
+				return
+			}
+			if check.URL.Path != "/generate_204" {
+				return
+			}
 			requests.Add(1)
 			time.Sleep(25 * time.Millisecond)
 			fmt.Fprint(buf, "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
@@ -85,10 +96,16 @@ func TestMeasureWithMihomo(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	got, err := (Runner{Binary: binary, TestURL: "http://example.test/generate_204"}).Measure(ctx, []map[string]any{
+	runner := Runner{Binary: binary, TestURL: "http://example.test/generate_204", DownloadURL: "http://example.test/download"}
+	proxies := []map[string]any{
 		{"name": "local-fixture", "type": "http", "server": host, "port": port},
-	})
+	}
+	got, err := runner.Measure(ctx, proxies)
 	if err != nil || len(got) != 1 || got[0].Status != "ok" || got[0].MS == 0 || requests.Load() == 0 {
 		t.Fatalf("readings = %+v, requests = %d, err = %v", got, requests.Load(), err)
+	}
+	got, err = runner.MeasureDownload(ctx, proxies)
+	if err != nil || len(got) != 1 || got[0].Status != "ok" || got[0].BytesPerSecond <= 0 || downloads.Load() != 1 {
+		t.Fatalf("readings = %+v, downloads = %d, err = %v", got, downloads.Load(), err)
 	}
 }

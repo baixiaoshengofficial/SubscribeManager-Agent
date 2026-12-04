@@ -22,16 +22,26 @@ const DefaultTestURL = "https://cp.cloudflare.com/generate_204"
 const fallbackTestURL = "https://www.gstatic.com/generate_204"
 
 type Reading struct {
-	Status string `json:"status"`
-	MS     int    `json:"ms,omitempty"`
+	Status         string `json:"status"`
+	MS             int    `json:"ms"`
+	BytesPerSecond int64  `json:"bytesPerSecond,omitempty"`
 }
 
 type Runner struct {
-	Binary  string
-	TestURL string
+	Binary      string
+	TestURL     string
+	DownloadURL string
 }
 
 func (r Runner) Measure(ctx context.Context, proxies []map[string]any) ([]Reading, error) {
+	return r.measure(ctx, proxies, false)
+}
+
+func (r Runner) MeasureDownload(ctx context.Context, proxies []map[string]any) ([]Reading, error) {
+	return r.measure(ctx, proxies, true)
+}
+
+func (r Runner) measure(ctx context.Context, proxies []map[string]any, download bool) ([]Reading, error) {
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	dir, err := os.MkdirTemp("", "sm-agent-probe-")
@@ -52,6 +62,15 @@ func (r Runner) Measure(ctx context.Context, proxies []map[string]any) ([]Readin
 		"external-controller": addr, "secret": secret, "allow-lan": false, "log-level": "error",
 		"unified-delay": true, "ipv6": true, "tun": map[string]bool{"enable": false},
 		"proxies": proxies, "rules": []string{"MATCH,DIRECT"},
+	}
+	var downloadProxies []*url.URL
+	if download {
+		listeners, endpoints, err := downloadListeners(proxies, secret)
+		if err != nil {
+			return nil, err
+		}
+		config["listeners"], config["rules"] = listeners, []string{"MATCH,REJECT"}
+		downloadProxies = endpoints
 	}
 	content, err := json.Marshal(config)
 	if err != nil {
@@ -86,6 +105,13 @@ func (r Runner) Measure(ctx context.Context, proxies []map[string]any) ([]Readin
 	}
 	if err := awaitController(readyCtx, done, request, names); err != nil {
 		return nil, err
+	}
+	if download {
+		target := r.DownloadURL
+		if target == "" {
+			target = defaultDownloadURL
+		}
+		return measureDownloads(runCtx, downloadProxies, target), nil
 	}
 	targets := []string{r.TestURL}
 	if r.TestURL == "" {

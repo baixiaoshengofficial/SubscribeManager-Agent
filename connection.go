@@ -30,6 +30,7 @@ type target struct {
 type job struct {
 	Type    string   `json:"type"`
 	ID      string   `json:"id"`
+	Method  string   `json:"method"`
 	Targets []target `json:"targets"`
 }
 
@@ -73,7 +74,10 @@ func connectForever(ctx context.Context, endpoint, ticket string, runner mihomo.
 		dial, cancel := context.WithTimeout(ctx, 12*time.Second)
 		conn, res, err := websocket.Dial(dial, endpoint, &websocket.DialOptions{
 			HTTPClient: client, Subprotocols: []string{protocol, "key." + ticket},
-			HTTPHeader: http.Header{"X-Subscribe-Manager-Agent-Version": {agentVersion}},
+			HTTPHeader: http.Header{
+				"X-Subscribe-Manager-Agent-Version": {agentVersion},
+				"X-Subscribe-Manager-Agent-Tests":   {methodTCP + "," + methodICMP + "," + methodDownload},
+			},
 		})
 		cancel()
 		if err == nil {
@@ -83,7 +87,7 @@ func connectForever(ctx context.Context, endpoint, ticket string, runner mihomo.
 			}
 			log.Print("测速 Agent 已上线，等待网页下发任务")
 			wait = time.Second
-			err = handleConnection(ctx, conn, runner.Measure, private)
+			err = handleConnection(ctx, conn, runner, private)
 			conn.CloseNow()
 			if ctx.Err() != nil {
 				return nil
@@ -111,7 +115,7 @@ func connectForever(ctx context.Context, endpoint, ticket string, runner mihomo.
 	return nil
 }
 
-func handleConnection(parent context.Context, conn *websocket.Conn, measure measureFunc, private map[netip.Addr]bool) error {
+func handleConnection(parent context.Context, conn *websocket.Conn, runner mihomo.Runner, private map[netip.Addr]bool) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	conn.SetReadLimit(384 << 10)
@@ -144,7 +148,7 @@ func handleConnection(parent context.Context, conn *websocket.Conn, measure meas
 			return <-disconnected
 		case next := <-queue:
 			probeCtx, stop := context.WithTimeout(ctx, 25*time.Second)
-			results, err := performJob(probeCtx, next.Targets, measure, private)
+			results, err := runJob(probeCtx, next, runner, private)
 			stop()
 			if ctx.Err() != nil {
 				return <-disconnected
@@ -166,5 +170,23 @@ func handleConnection(parent context.Context, conn *websocket.Conn, measure meas
 				return fmt.Errorf("回传测速结果失败: %w", err)
 			}
 		}
+	}
+}
+
+func runJob(ctx context.Context, next job, runner mihomo.Runner, private map[netip.Addr]bool) ([]result, error) {
+	switch next.Method {
+	case "", methodProxy:
+		return performJob(ctx, next.Targets, methodProxy, runner.Measure, private)
+	case methodTCP, methodICMP:
+		return performJob(ctx, next.Targets, next.Method, func(ctx context.Context, proxies []map[string]any) ([]mihomo.Reading, error) {
+			return measureEndpoints(ctx, next.Method, proxies)
+		}, private)
+	case methodDownload:
+		if len(next.Targets) != 1 {
+			return nil, errors.New("每次只对一个节点进行下载测速")
+		}
+		return performJob(ctx, next.Targets, next.Method, runner.MeasureDownload, private)
+	default:
+		return nil, errors.New("未知的测速方式")
 	}
 }

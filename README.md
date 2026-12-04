@@ -1,6 +1,6 @@
 # 测速 Agent
 
-在 SubscribeManager 的「Agent 管理 → 添加 Agent」创建配对记录，在执行测速的设备上运行网页生成的安装命令。Agent 显示在线后，浏览器可以测延迟、查看结果和排序。关闭浏览器后 Agent 仍可保持连接。
+在 SubscribeManager 的「Agent 管理 → 添加 Agent」创建配对记录，在执行测速的设备上运行网页生成的安装命令。Agent 显示在线后，浏览器可以测延迟、测下载速度、查看结果和排序。关闭浏览器后 Agent 仍可保持连接。
 
 | 系统 | 可用架构 |
 | --- | --- |
@@ -12,7 +12,9 @@ Agent 会优先使用已安装的 Mihomo。可以用 `--mihomo` 指定路径，�
 
 长期运行时，可以把配对令牌放在仅运行 Agent 的账号可读的文件中，并用 `--token-file` 启动。Agent 主动连接 SubscribeManager 的 HTTPS 地址，断线会自动重连。
 
-测速由 Agent 通过节点访问 HTTPS 响应探测地址。使用 Tailscale 地址或 MagicDNS 名称的节点时，运行 Agent 的设备应通过系统隧道加入 tailnet。Agent 从本机 Tailscale 客户端读取对端地址。
+代理延迟和下载测速通过所选节点发起。下载测试从 Cloudflare 的下载端点读取最多 25 MB，每个节点依次测试。TCP 延迟测量 Agent 到节点端口的连接时间。ICMP 使用测速设备自带的 `ping`，需要该设备允许发送 ICMP。
+
+使用 Tailscale 地址或 MagicDNS 名称的节点时，运行 Agent 的设备应通过系统隧道加入 tailnet。Agent 从本机 Tailscale 客户端读取对端地址。
 
 Linux 和 OpenWrt 上，Agent 会自动识别本机正在使用的 Tailscale 子网路由，以及 Tailscale 已建立直连、路由落在本地网段的对端。其他私有地址可在 Agent 设备上通过 `--allow-private 192.168.50.4` 单独授权，多个 IP 用逗号分隔。OpenWrt 的对应 UCI 选项是 `subscribemanager-agent.main.allow_private`。
 

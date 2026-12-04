@@ -38,7 +38,7 @@ func TestProbeRejectsLocalNodes(t *testing.T) {
 		{NodeID: 1, Proxy: map[string]any{"type": "ss", "server": "127.0.0.1", "port": float64(443)}},
 		{NodeID: 2, Status: "invalid"},
 	}
-	got, err := performJob(context.Background(), targets, func(_ context.Context, _ []map[string]any) ([]mihomo.Reading, error) {
+	got, err := performJob(context.Background(), targets, methodProxy, func(_ context.Context, _ []map[string]any) ([]mihomo.Reading, error) {
 		return nil, errors.New("restricted and invalid nodes must stay out of Mihomo")
 	}, nil)
 	status := make(map[int64]string)
@@ -52,7 +52,7 @@ func TestProbeRejectsLocalNodes(t *testing.T) {
 
 func TestProbeUsesValidatedAddresses(t *testing.T) {
 	original := map[string]any{"name": "名", "type": "ss", "server": "1.1.1.1", "port": float64(443)}
-	got, err := performJob(context.Background(), []target{{NodeID: 8, Proxy: original}}, func(_ context.Context, config []map[string]any) ([]mihomo.Reading, error) {
+	got, err := performJob(context.Background(), []target{{NodeID: 8, Proxy: original}}, methodProxy, func(_ context.Context, config []map[string]any) ([]mihomo.Reading, error) {
 		if len(config) != 1 || config[0]["server"] != "1.1.1.1" || config[0]["name"] != "node-8" {
 			return nil, errors.New("invalid Mihomo config")
 		}
@@ -179,7 +179,7 @@ echo '{"BackendState":"Running","TUN":true,"Peer":{"peer":{"DNSName":"relay.fixt
 		{NodeID: 2, Proxy: map[string]any{"type": "ss", "server": "192.168.1.4", "port": float64(8443)}},
 		{NodeID: 3, Proxy: map[string]any{"type": "ss", "server": "192.168.1.5", "port": float64(8443)}},
 	}
-	results, err := performJob(context.Background(), targets, func(_ context.Context, proxies []map[string]any) ([]mihomo.Reading, error) {
+	results, err := performJob(context.Background(), targets, methodProxy, func(_ context.Context, proxies []map[string]any) ([]mihomo.Reading, error) {
 		if len(proxies) != 3 || proxies[0]["server"] != "100.85.11.44" ||
 			proxies[1]["server"] != "fd7a:115c:a1e0::44" || proxies[2]["server"] != "192.168.1.4" ||
 			proxies[1]["servername"] != "relay.fixture.ts.net" {
