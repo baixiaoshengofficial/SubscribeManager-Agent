@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -104,6 +105,52 @@ func TestTailnetNeedsSystemTunnel(t *testing.T) {
 		if len(peers.addresses) != 0 {
 			t.Fatalf("tailnet addresses available with %s", state)
 		}
+	}
+}
+
+func TestTailnetRecognizesOnlyCurrentDirectLANEndpoints(t *testing.T) {
+	peers := parseTailnet([]byte(`{
+		"BackendState": "Running", "TUN": true,
+		"TailscaleIPs": ["100.83.10.10"],
+		"Peer": {
+			"direct": {
+				"TailscaleIPs": ["100.83.10.11"], "Addrs": ["192.168.10.99:41641"],
+				"CurAddr": "192.168.10.11:41641", "Relay": "fra", "Active": true, "InNetworkMap": true
+			},
+			"ipv6": {
+				"TailscaleIPs": ["100.83.10.12"], "CurAddr": "[fd12:3456::12]:41641",
+				"Active": true, "InNetworkMap": true
+			},
+			"relay": {
+				"TailscaleIPs": ["100.83.10.13"], "CurAddr": "192.168.10.13:41641",
+				"PeerRelay": "relay", "Active": true, "InNetworkMap": true
+			},
+			"inactive": {
+				"TailscaleIPs": ["100.83.10.14"], "CurAddr": "192.168.10.14:41641", "InNetworkMap": true
+			},
+			"expired": {
+				"TailscaleIPs": ["100.83.10.15"], "CurAddr": "192.168.10.15:41641",
+				"Active": true, "InNetworkMap": true, "Expired": true
+			},
+			"unknown": {
+				"TailscaleIPs": ["100.83.10.16"], "CurAddr": "192.168.10.16:41641", "Active": true
+			},
+			"service": {
+				"TailscaleIPs": ["100.100.100.100"], "CurAddr": "192.168.10.17:41641",
+				"Active": true, "InNetworkMap": true
+			},
+			"tailnet-endpoint": {
+				"TailscaleIPs": ["100.83.10.18"], "CurAddr": "[fd7a:115c:a1e0::99]:41641",
+				"Active": true, "InNetworkMap": true
+			}
+		}
+	}`))
+	want := map[netip.Addr]bool{
+		netip.MustParseAddr("192.168.10.11"): true,
+		netip.MustParseAddr("fd12:3456::12"): true,
+	}
+	if !maps.Equal(peers.directLAN, want) {
+		t.Fatalf("direct LAN addresses = %v, want %v", peers.directLAN, want)
 	}
 }
 

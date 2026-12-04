@@ -85,7 +85,7 @@ func (policy addressPolicy) allows(ctx context.Context, ip netip.Addr) bool {
 	}
 	return publicAddress(ip) || policy.private[ip] ||
 		(tailnetAddress(ip) && policy.peers().addresses[ip]) ||
-		(privateHost(ip) && policy.peers().routesTo(ctx, ip))
+		(privateHost(ip) && policy.peers().allowsPrivate(ctx, ip))
 }
 
 func resolve(ctx context.Context, host string, policy addressPolicy) addressResult {

@@ -30,6 +30,7 @@ type tailnetPeers struct {
 	names     map[string][]netip.Addr
 	subnets   []netip.Prefix
 	localIPs  []netip.Addr
+	directLAN map[netip.Addr]bool
 }
 
 func tailnetAddress(ip netip.Addr) bool {
@@ -93,12 +94,22 @@ func parseTailnet(body []byte) tailnetPeers {
 			DNSName       string
 			TailscaleIPs  []netip.Addr
 			PrimaryRoutes []netip.Prefix
+			CurAddr       string
+			PeerRelay     string
+			Active        bool
+			InNetworkMap  bool
+			Expired       bool
 		}
 	}
 	if err := json.Unmarshal(body, &status); err != nil || status.BackendState != "Running" || !status.TUN {
 		return tailnetPeers{}
 	}
-	peers := tailnetPeers{addresses: make(map[netip.Addr]bool), names: make(map[string][]netip.Addr), localIPs: status.TailscaleIPs}
+	peers := tailnetPeers{
+		addresses: make(map[netip.Addr]bool),
+		names:     make(map[string][]netip.Addr),
+		directLAN: make(map[netip.Addr]bool),
+		localIPs:  status.TailscaleIPs,
+	}
 	remember := func(name string, addresses []netip.Addr) {
 		if _, exists := peers.names[name]; exists {
 			peers.names[name] = nil
@@ -115,8 +126,19 @@ func parseTailnet(body []byte) tailnetPeers {
 				addresses = append(addresses, ip)
 			}
 		}
+		if len(addresses) == 0 {
+			continue
+		}
+		// CurAddr is the endpoint currently used by Tailscale, unlike the
+		// candidate addresses a peer advertises before establishing a path.
+		if peer.Active && peer.InNetworkMap && !peer.Expired && peer.PeerRelay == "" {
+			endpoint, err := netip.ParseAddrPort(peer.CurAddr)
+			if err == nil && endpoint.Port() != 0 && privateHost(endpoint.Addr()) && !tailnetAddress(endpoint.Addr()) {
+				peers.directLAN[endpoint.Addr()] = true
+			}
+		}
 		name := strings.TrimSuffix(strings.ToLower(peer.DNSName), ".")
-		if name == "" || len(addresses) == 0 {
+		if name == "" {
 			continue
 		}
 		remember(name, addresses)
@@ -127,12 +149,15 @@ func parseTailnet(body []byte) tailnetPeers {
 	return peers
 }
 
-// The primary route advertised by a peer is not sufficient. Linux can prefer
-// a local route or ignore advertised routes, so inspect its selected interface.
-func (peers tailnetPeers) routesTo(ctx context.Context, ip netip.Addr) bool {
-	if runtime.GOOS != "linux" || len(peers.localIPs) == 0 || !slices.ContainsFunc(peers.subnets, func(prefix netip.Prefix) bool {
+func (peers tailnetPeers) allowsPrivate(ctx context.Context, ip netip.Addr) bool {
+	if runtime.GOOS != "linux" || len(peers.localIPs) == 0 {
+		return false
+	}
+	direct := peers.directLAN[ip]
+	subnet := slices.ContainsFunc(peers.subnets, func(prefix netip.Prefix) bool {
 		return prefix.Bits() > 0 && prefix.Contains(ip)
-	}) {
+	})
+	if !direct && !subnet {
 		return false
 	}
 	lookup, cancel := context.WithTimeout(ctx, time.Second)
@@ -146,14 +171,20 @@ func (peers tailnetPeers) routesTo(ctx context.Context, ip netip.Addr) bool {
 	if device < 0 || device+1 >= len(fields) {
 		return false
 	}
-	tunnel, err := net.InterfaceByName(fields[device+1])
-	if err != nil || tunnel.Flags&net.FlagUp == 0 {
+	iface, err := net.InterfaceByName(fields[device+1])
+	if err != nil || iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 		return false
 	}
-	addresses, _ := tunnel.Addrs()
+	onLink := direct && !slices.Contains(fields, "via")
+	addresses, _ := iface.Addrs()
 	for _, address := range addresses {
 		prefix, err := netip.ParsePrefix(address.String())
-		if err == nil && slices.Contains(peers.localIPs, prefix.Addr().Unmap()) {
+		if err != nil {
+			continue
+		}
+		// Check the selected interface. An advertised subnet route may be
+		// disabled, and a direct endpoint may route through another gateway.
+		if subnet && slices.Contains(peers.localIPs, prefix.Addr().Unmap()) || onLink && prefix.Contains(ip) {
 			return true
 		}
 	}
