@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -36,7 +39,7 @@ func TestProbeRejectsLocalNodes(t *testing.T) {
 	}
 	got, err := performJob(context.Background(), targets, func(_ context.Context, _ []map[string]any) ([]mihomo.Reading, error) {
 		return nil, errors.New("restricted and invalid nodes must stay out of Mihomo")
-	})
+	}, nil)
 	status := make(map[int64]string)
 	for _, reading := range got {
 		status[reading.NodeID] = reading.Status
@@ -53,7 +56,7 @@ func TestProbeUsesValidatedAddresses(t *testing.T) {
 			return nil, errors.New("invalid Mihomo config")
 		}
 		return []mihomo.Reading{{Status: "ok", MS: 190}}, nil
-	})
+	}, nil)
 	if err != nil || len(got) != 1 || got[0].NodeID != 8 || got[0].MS != 190 || original["name"] != "名" {
 		t.Fatalf("results = %+v, err = %v, original = %+v", got, err, original)
 	}
@@ -82,11 +85,11 @@ func TestProbeAcceptsOnlyKnownTailnetPeers(t *testing.T) {
 		{"fd7a:115c:a1e0::53", ""},
 		{"192.168.10.2", ""},
 	} {
-		got := resolve(context.Background(), entry.host, local, func() tailnetPeers { return peers })
-		if !got.ip.IsValid() && entry.accepted == "" && got.status == "restricted" {
+		got := resolve(context.Background(), entry.host, addressPolicy{local: local, peers: func() tailnetPeers { return peers }})
+		if len(got.ips) == 0 && entry.accepted == "" && got.status == "restricted" {
 			continue
 		}
-		if got.ip.String() != entry.accepted {
+		if len(got.ips) == 0 || got.ips[0].String() != entry.accepted {
 			t.Errorf("%s resolved to %v, want %q", entry.host, got, entry.accepted)
 		}
 	}
@@ -101,5 +104,52 @@ func TestTailnetNeedsSystemTunnel(t *testing.T) {
 		if len(peers.addresses) != 0 {
 			t.Fatalf("tailnet addresses available with %s", state)
 		}
+	}
+}
+
+func TestProbeUsesPrivateOptInAndDualStackFallback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the local CLI fixture is a shell script")
+	}
+	for _, disallowed := range []string{"127.0.0.1", "169.254.169.254", "100.100.100.100", "fd7a:115c:a1e0::53", "192.168.1.0/24"} {
+		if _, err := parsePrivateHosts(disallowed); err == nil {
+			t.Errorf("accepted explicit address %q", disallowed)
+		}
+	}
+	private, err := parsePrivateHosts("192.168.1.4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tailscale"), []byte(`#!/bin/sh
+echo '{"BackendState":"Running","TUN":true,"Peer":{"peer":{"DNSName":"relay.fixture.ts.net.","TailscaleIPs":["100.85.11.44","fd7a:115c:a1e0::44"]}}}'
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targets := []target{
+		{NodeID: 1, Proxy: map[string]any{"type": "vless", "server": "relay.fixture.ts.net", "port": float64(443), "tls": true}},
+		{NodeID: 2, Proxy: map[string]any{"type": "ss", "server": "192.168.1.4", "port": float64(8443)}},
+		{NodeID: 3, Proxy: map[string]any{"type": "ss", "server": "192.168.1.5", "port": float64(8443)}},
+	}
+	results, err := performJob(context.Background(), targets, func(_ context.Context, proxies []map[string]any) ([]mihomo.Reading, error) {
+		if len(proxies) != 3 || proxies[0]["server"] != "100.85.11.44" ||
+			proxies[1]["server"] != "fd7a:115c:a1e0::44" || proxies[2]["server"] != "192.168.1.4" ||
+			proxies[1]["servername"] != "relay.fixture.ts.net" {
+			return nil, errors.New("invalid or unpinned addresses in Mihomo request")
+		}
+		return []mihomo.Reading{
+			{Status: "unreachable"}, {Status: "ok", MS: 89}, {Status: "ok", MS: 32},
+		}, nil
+	}, private)
+	if err != nil || len(results) != 3 {
+		t.Fatalf("got %+v, %v", results, err)
+	}
+	byID := make(map[int64]mihomo.Reading)
+	for _, result := range results {
+		byID[result.NodeID] = result.Reading
+	}
+	if byID[1].MS != 89 || byID[2].MS != 32 || byID[3].Status != "restricted" {
+		t.Fatalf("unexpected results %+v", byID)
 	}
 }

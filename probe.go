@@ -50,11 +50,45 @@ func interfaceIPs() map[netip.Addr]bool {
 }
 
 type addressResult struct {
-	ip     netip.Addr
+	ips    []netip.Addr
 	status string
 }
 
-func resolve(ctx context.Context, host string, local map[netip.Addr]bool, peers func() tailnetPeers) addressResult {
+type addressPolicy struct {
+	local, private map[netip.Addr]bool
+	peers          func() tailnetPeers
+}
+
+func privateHost(ip netip.Addr) bool {
+	return ip.Zone() == "" && !ip.Is4In6() && ip.IsPrivate() &&
+		(!tailIPv6.Contains(ip) || tailnetAddress(ip))
+}
+
+func parsePrivateHosts(raw string) (map[netip.Addr]bool, error) {
+	hosts := make(map[netip.Addr]bool)
+	for _, entry := range strings.Split(raw, ",") {
+		if entry = strings.TrimSpace(entry); entry == "" {
+			continue
+		}
+		ip, err := netip.ParseAddr(entry)
+		if err != nil || !privateHost(ip) {
+			return nil, errors.New("--allow-private 只接受以逗号分隔的内网 IP 地址")
+		}
+		hosts[ip] = true
+	}
+	return hosts, nil
+}
+
+func (policy addressPolicy) allows(ctx context.Context, ip netip.Addr) bool {
+	if policy.local[ip] {
+		return false
+	}
+	return publicAddress(ip) || policy.private[ip] ||
+		(tailnetAddress(ip) && policy.peers().addresses[ip]) ||
+		(privateHost(ip) && policy.peers().routesTo(ctx, ip))
+}
+
+func resolve(ctx context.Context, host string, policy addressPolicy) addressResult {
 	var addresses []netip.Addr
 	if parsed, err := netip.ParseAddr(host); err == nil {
 		addresses = []netip.Addr{parsed}
@@ -64,7 +98,7 @@ func resolve(ctx context.Context, host string, local map[netip.Addr]bool, peers 
 		}
 		name := strings.TrimSuffix(strings.ToLower(host), ".")
 		if !strings.Contains(name, ".") || strings.HasSuffix(name, ".ts.net") {
-			addresses = peers().names[name]
+			addresses = policy.peers().names[name]
 		}
 		if len(addresses) == 0 {
 			if !strings.Contains(name, ".") {
@@ -78,31 +112,38 @@ func resolve(ctx context.Context, host string, local map[netip.Addr]bool, peers 
 			}
 		}
 	}
-	var ipv6 netip.Addr
+	var ipv4, ipv6 netip.Addr
 	for _, ip := range addresses {
-		if local[ip] || !(publicAddress(ip) || (tailnetAddress(ip) && peers().addresses[ip])) {
+		if ip.Is4() && ipv4.IsValid() || ip.Is6() && ipv6.IsValid() || !policy.allows(ctx, ip) {
 			continue
 		}
 		if ip.Is4() {
-			return addressResult{ip: ip}
-		}
-		if !ipv6.IsValid() {
+			ipv4 = ip
+		} else {
 			ipv6 = ip
 		}
+		if ipv4.IsValid() && ipv6.IsValid() {
+			break
+		}
 	}
-	if ipv6.IsValid() {
-		return addressResult{ip: ipv6}
+	allowed := make([]netip.Addr, 0, 2)
+	for _, ip := range []netip.Addr{ipv4, ipv6} {
+		if ip.IsValid() {
+			allowed = append(allowed, ip)
+		}
 	}
-	return addressResult{status: "restricted"}
+	if len(allowed) == 0 {
+		return addressResult{status: "restricted"}
+	}
+	return addressResult{ips: allowed}
 }
 
-func performJob(ctx context.Context, targets []target, measure measureFunc) ([]result, error) {
+func performJob(ctx context.Context, targets []target, measure measureFunc, private map[netip.Addr]bool) ([]result, error) {
 	if len(targets) == 0 || len(targets) > 16 {
 		return nil, errors.New("测速任务格式不正确")
 	}
 	seen := make(map[int64]bool)
-	local := interfaceIPs()
-	peers := sync.OnceValue(func() tailnetPeers { return localTailnet(ctx) })
+	policy := addressPolicy{local: interfaceIPs(), private: private, peers: sync.OnceValue(func() tailnetPeers { return localTailnet(ctx) })}
 	results := make([]result, 0, len(targets))
 	// Each distinct hostname is resolved once, in parallel within the job limit.
 	pending := make(map[string]*addressResult)
@@ -136,19 +177,19 @@ func performJob(ctx context.Context, targets []target, measure measureFunc) ([]r
 		lookups.Add(1)
 		go func() {
 			defer lookups.Done()
-			*address = resolve(ctx, host, local, peers)
+			*address = resolve(ctx, host, policy)
 		}()
 	}
 	lookups.Wait()
 	for _, item := range candidates {
 		target, host, kind := item.target, item.host, item.kind
 		address := pending[host]
-		if !address.ip.IsValid() {
+		if len(address.ips) == 0 {
 			results = append(results, result{target.NodeID, mihomo.Reading{Status: address.status}})
 			continue
 		}
 		proxy := maps.Clone(target.Proxy)
-		proxy["server"], proxy["name"] = address.ip.String(), "node-"+strconv.FormatInt(target.NodeID, 10)
+		name := "node-" + strconv.FormatInt(target.NodeID, 10)
 		if _, err := netip.ParseAddr(host); err != nil && proxy["servername"] == nil && proxy["sni"] == nil {
 			switch kind {
 			case "vmess", "vless":
@@ -159,7 +200,14 @@ func performJob(ctx context.Context, targets []target, measure measureFunc) ([]r
 				proxy["sni"] = host
 			}
 		}
-		proxies, ids = append(proxies, proxy), append(ids, target.NodeID)
+		for index, ip := range address.ips {
+			variant := maps.Clone(proxy)
+			variant["server"], variant["name"] = ip.String(), name
+			if index > 0 {
+				variant["name"] = name + "-" + strconv.Itoa(index+1)
+			}
+			proxies, ids = append(proxies, variant), append(ids, target.NodeID)
+		}
 	}
 	if len(proxies) == 0 {
 		return results, nil
@@ -171,8 +219,18 @@ func performJob(ctx context.Context, targets []target, measure measureFunc) ([]r
 	if len(readings) != len(ids) {
 		return nil, errors.New("Mihomo 返回的测速结果不完整")
 	}
+	best := make(map[int64]mihomo.Reading)
 	for i, reading := range readings {
-		results = append(results, result{ids[i], reading})
+		id := ids[i]
+		previous, found := best[id]
+		if !found || (reading.Status == "ok" && (previous.Status != "ok" || reading.MS < previous.MS)) {
+			best[id] = reading
+		}
+	}
+	for _, item := range candidates {
+		if reading, ok := best[item.NodeID]; ok {
+			results = append(results, result{item.NodeID, reading})
+		}
 	}
 	return results, nil
 }

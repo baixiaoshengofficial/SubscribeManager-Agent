@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$')]
     [string]$Token,
-    [string]$Assets
+    [string]$Assets,
+    [ValidatePattern('^[0-9a-fA-F:., ]*$')]
+    [string]$AllowPrivate = ''
 )
 $ErrorActionPreference = 'Stop'
 $release = 'https://github.com/baixiaoshengofficial/SubscribeManager-Agent/releases/download/@VERSION@'
@@ -52,7 +54,7 @@ try {
     $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
-    $action = New-ScheduledTaskAction -Execute $executable -Argument ('--server "{0}" --token-file "{1}"' -f $Server, $tokenPath)
+    $action = New-ScheduledTaskAction -Execute $executable -Argument ('--server "{0}" --token-file "{1}" --allow-private "{2}"' -f $Server, $tokenPath, $AllowPrivate)
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     Register-ScheduledTask -TaskName $task -Principal $principal -Trigger $trigger -Action $action -Settings $settings -Force | Out-Null
     Start-ScheduledTask -TaskName $task

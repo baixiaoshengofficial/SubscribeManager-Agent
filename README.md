@@ -14,6 +14,8 @@ Agent 会优先使用已安装的 Mihomo。可以用 `--mihomo` 指定路径，�
 
 测速由 Agent 通过节点访问 HTTPS 响应探测地址。使用 Tailscale 地址或 MagicDNS 名称的节点时，运行 Agent 的设备应通过系统隧道加入 tailnet。Agent 从本机 Tailscale 客户端读取对端地址。
 
+Linux 和 OpenWrt 上，Agent 也会测量经本机 Tailscale 接受的子网路由到达的节点。直连内网 IP 可在安装页的「内网测速地址」中指定。手动运行 Agent 时可用 `--allow-private 192.168.1.4`，多个 IP 用逗号分隔。
+
 ## OpenWrt 开机启动
 
 运行 `uname -m` 查看路由器架构。需要手动安装时，下载对应 Agent 和发布页提供的开机启动脚本，将它们复制到路由器上的 `/usr/bin/subscribemanager-agent` 和 `/etc/init.d/subscribemanager-agent`。

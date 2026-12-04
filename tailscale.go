@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -26,6 +28,8 @@ var (
 type tailnetPeers struct {
 	addresses map[netip.Addr]bool
 	names     map[string][]netip.Addr
+	subnets   []netip.Prefix
+	localIPs  []netip.Addr
 }
 
 func tailnetAddress(ip netip.Addr) bool {
@@ -84,15 +88,17 @@ func parseTailnet(body []byte) tailnetPeers {
 	var status struct {
 		BackendState string
 		TUN          bool
+		TailscaleIPs []netip.Addr
 		Peer         map[string]struct {
-			DNSName      string
-			TailscaleIPs []netip.Addr
+			DNSName       string
+			TailscaleIPs  []netip.Addr
+			PrimaryRoutes []netip.Prefix
 		}
 	}
 	if err := json.Unmarshal(body, &status); err != nil || status.BackendState != "Running" || !status.TUN {
 		return tailnetPeers{}
 	}
-	peers := tailnetPeers{addresses: make(map[netip.Addr]bool), names: make(map[string][]netip.Addr)}
+	peers := tailnetPeers{addresses: make(map[netip.Addr]bool), names: make(map[string][]netip.Addr), localIPs: status.TailscaleIPs}
 	remember := func(name string, addresses []netip.Addr) {
 		if _, exists := peers.names[name]; exists {
 			peers.names[name] = nil
@@ -101,6 +107,7 @@ func parseTailnet(body []byte) tailnetPeers {
 		}
 	}
 	for _, peer := range status.Peer {
+		peers.subnets = append(peers.subnets, peer.PrimaryRoutes...)
 		var addresses []netip.Addr
 		for _, ip := range peer.TailscaleIPs {
 			if tailnetAddress(ip) {
@@ -118,4 +125,37 @@ func parseTailnet(body []byte) tailnetPeers {
 		}
 	}
 	return peers
+}
+
+// The primary route advertised by a peer is not sufficient. Linux can prefer
+// a local route or ignore advertised routes, so inspect its selected interface.
+func (peers tailnetPeers) routesTo(ctx context.Context, ip netip.Addr) bool {
+	if runtime.GOOS != "linux" || len(peers.localIPs) == 0 || !slices.ContainsFunc(peers.subnets, func(prefix netip.Prefix) bool {
+		return prefix.Bits() > 0 && prefix.Contains(ip)
+	}) {
+		return false
+	}
+	lookup, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(lookup, "ip", "route", "get", ip.String()).Output()
+	if err != nil {
+		return false
+	}
+	fields := strings.Fields(string(out))
+	device := slices.Index(fields, "dev")
+	if device < 0 || device+1 >= len(fields) {
+		return false
+	}
+	tunnel, err := net.InterfaceByName(fields[device+1])
+	if err != nil || tunnel.Flags&net.FlagUp == 0 {
+		return false
+	}
+	addresses, _ := tunnel.Addrs()
+	for _, address := range addresses {
+		prefix, err := netip.ParsePrefix(address.String())
+		if err == nil && slices.Contains(peers.localIPs, prefix.Addr().Unmap()) {
+			return true
+		}
+	}
+	return false
 }

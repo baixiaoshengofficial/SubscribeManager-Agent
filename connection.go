@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"time"
@@ -65,7 +66,7 @@ func endpointFor(address, ticket string) (string, error) {
 	return u.String(), nil
 }
 
-func connectForever(ctx context.Context, endpoint, ticket string, runner mihomo.Runner) error {
+func connectForever(ctx context.Context, endpoint, ticket string, runner mihomo.Runner, private map[netip.Addr]bool) error {
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	wait := time.Second
 	for ctx.Err() == nil {
@@ -82,7 +83,7 @@ func connectForever(ctx context.Context, endpoint, ticket string, runner mihomo.
 			}
 			log.Print("测速 Agent 已上线，等待网页下发任务")
 			wait = time.Second
-			err = handleConnection(ctx, conn, runner.Measure)
+			err = handleConnection(ctx, conn, runner.Measure, private)
 			conn.CloseNow()
 			if ctx.Err() != nil {
 				return nil
@@ -110,7 +111,7 @@ func connectForever(ctx context.Context, endpoint, ticket string, runner mihomo.
 	return nil
 }
 
-func handleConnection(parent context.Context, conn *websocket.Conn, measure measureFunc) error {
+func handleConnection(parent context.Context, conn *websocket.Conn, measure measureFunc, private map[netip.Addr]bool) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	conn.SetReadLimit(384 << 10)
@@ -143,7 +144,7 @@ func handleConnection(parent context.Context, conn *websocket.Conn, measure meas
 			return <-disconnected
 		case next := <-queue:
 			probeCtx, stop := context.WithTimeout(ctx, 25*time.Second)
-			results, err := performJob(probeCtx, next.Targets, measure)
+			results, err := performJob(probeCtx, next.Targets, measure, private)
 			stop()
 			if ctx.Err() != nil {
 				return <-disconnected

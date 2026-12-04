@@ -5,12 +5,15 @@ release='https://github.com/baixiaoshengofficial/SubscribeManager-Agent/releases
 server=
 token=
 assets=
+allow_private=
+allow_private_set=0
 while [ "$#" -gt 0 ]; do
   [ "$#" -ge 2 ] || { echo "Missing argument for $1" >&2; exit 1; }
   case "$1" in
     --server) server=$2 ;;
     --token) token=$2 ;;
     --assets) assets=$2 ;;
+    --allow-private) allow_private=$2; allow_private_set=1 ;;
     *) echo "Unknown argument $1" >&2; exit 1 ;;
   esac
   shift 2
@@ -22,6 +25,11 @@ esac
 printf '%s\n' "$server" | LC_ALL=C grep -Exq '[][a-zA-Z0-9:/._%-]+' || exit 1
 printf '%s\n' "$token" | LC_ALL=C grep -Exq '[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}' || {
   echo "Use the installation command from Agent 管理." >&2
+  exit 1
+}
+
+printf '%s\n' "$allow_private" | LC_ALL=C grep -Exq '[0-9a-fA-F:., ]*' || {
+  echo "Use a comma-separated list of private IP addresses." >&2
   exit 1
 }
 
@@ -103,6 +111,9 @@ if [ "$profile" = OpenWrt ]; then
   uci set subscribemanager-agent.main=agent
   uci set "subscribemanager-agent.main.server=$server"
   uci set subscribemanager-agent.main.token_file=/etc/subscribemanager-agent.token
+  if [ "$allow_private_set" -eq 1 ]; then
+    uci set "subscribemanager-agent.main.allow_private=$allow_private"
+  fi
   uci commit subscribemanager-agent
   service=/etc/init.d/subscribemanager-agent
   "$service" enable
@@ -160,6 +171,7 @@ if [ "$profile" = Darwin ]; then
     <string>$(xml_escape "$install_path")</string>
     <string>--server</string><string>$(xml_escape "$server")</string>
     <string>--token-file</string><string>$(xml_escape "$token_path")</string>
+    <string>--allow-private</string><string>$allow_private</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -177,7 +189,7 @@ Description=SubscribeManager Agent
 After=network.target
 
 [Service]
-ExecStart="$(unit_escape "$install_path")" --server "$(unit_escape "$server")" --token-file "$(unit_escape "$token_path")"
+ExecStart="$(unit_escape "$install_path")" --server "$(unit_escape "$server")" --token-file "$(unit_escape "$token_path")" --allow-private "$allow_private"
 Restart=on-failure
 RestartSec=10
 
@@ -188,7 +200,7 @@ UNIT
   systemctl --user enable subscribemanager-agent.service
   systemctl --user restart subscribemanager-agent.service
 else
-  nohup "$install_path" --server "$server" --token-file "$token_path" >> "$log_path" 2>&1 </dev/null &
+  nohup "$install_path" --server "$server" --token-file "$token_path" --allow-private "$allow_private" >> "$log_path" 2>&1 </dev/null &
   printf '%s\n' "$!" > "$home_dir/agent.pid"
 fi
 echo "Agent installed. Check its status in SubscribeManager."

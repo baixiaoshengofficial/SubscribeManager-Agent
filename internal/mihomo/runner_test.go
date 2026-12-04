@@ -3,15 +3,37 @@ package mihomo
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestMeasureTriesAnotherProbeURL(t *testing.T) {
+	var targets []string
+	request := func(_ context.Context, path string) (*http.Response, error) {
+		u, err := url.Parse(path)
+		if err != nil {
+			return nil, err
+		}
+		targets = append(targets, u.Query().Get("url"))
+		if len(targets) == 1 {
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"delay":48}`))}, nil
+	}
+	got := measureProxy(context.Background(), request, "test", []string{DefaultTestURL, fallbackTestURL})
+	if len(targets) != 2 || targets[0] != DefaultTestURL || targets[1] != fallbackTestURL || got.Status != "ok" || got.MS != 48 {
+		t.Fatalf("targets = %v, reading = %+v", targets, got)
+	}
+}
 
 func TestMeasureWithMihomo(t *testing.T) {
 	binary := os.Getenv("MIHOMO_TEST_BIN")

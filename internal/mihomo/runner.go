@@ -19,6 +19,7 @@ import (
 )
 
 const DefaultTestURL = "https://cp.cloudflare.com/generate_204"
+const fallbackTestURL = "https://www.gstatic.com/generate_204"
 
 type Reading struct {
 	Status string `json:"status"`
@@ -79,21 +80,24 @@ func (r Runner) Measure(ctx context.Context, proxies []map[string]any) ([]Readin
 	}
 	readyCtx, finishReady := context.WithTimeout(runCtx, 6*time.Second)
 	defer finishReady()
-	if err := awaitController(readyCtx, done, request); err != nil {
+	names := make([]string, len(proxies))
+	for i, proxy := range proxies {
+		names[i], _ = proxy["name"].(string)
+	}
+	if err := awaitController(readyCtx, done, request, names); err != nil {
 		return nil, err
 	}
-	target := r.TestURL
-	if target == "" {
-		target = DefaultTestURL
+	targets := []string{r.TestURL}
+	if r.TestURL == "" {
+		targets = []string{DefaultTestURL, fallbackTestURL}
 	}
 	values := make([]Reading, len(proxies))
 	var wg sync.WaitGroup
-	for i, proxy := range proxies {
+	for i, name := range names {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			name, _ := proxy["name"].(string)
-			values[i] = measureOne(runCtx, request, name, target)
+			values[i] = measureProxy(runCtx, request, name, targets)
 		}()
 	}
 	wg.Wait()
@@ -102,15 +106,16 @@ func (r Runner) Measure(ctx context.Context, proxies []map[string]any) ([]Readin
 
 type requester func(context.Context, string) (*http.Response, error)
 
-func awaitController(ctx context.Context, done <-chan struct{}, request requester) error {
+func awaitController(ctx context.Context, done <-chan struct{}, request requester, names []string) error {
 	ticker := time.NewTicker(120 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		attempt, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
-		res, err := request(attempt, "/version")
+		res, err := request(attempt, "/proxies")
 		if err == nil {
+			ready := res.StatusCode == http.StatusOK && hasLoadedProxies(res.Body, names)
 			res.Body.Close()
-			if res.StatusCode == http.StatusOK {
+			if ready {
 				cancel()
 				return nil
 			}
@@ -124,6 +129,35 @@ func awaitController(ctx context.Context, done <-chan struct{}, request requeste
 		case <-ticker.C:
 		}
 	}
+}
+
+func hasLoadedProxies(body io.Reader, names []string) bool {
+	var state struct {
+		Proxies map[string]json.RawMessage `json:"proxies"`
+	}
+	if err := json.NewDecoder(io.LimitReader(body, 512<<10)).Decode(&state); err != nil {
+		return false
+	}
+	for _, name := range names {
+		if _, ok := state.Proxies[name]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func measureProxy(ctx context.Context, request requester, name string, targets []string) Reading {
+	reading := Reading{Status: "unreachable"}
+	for _, target := range targets {
+		if ctx.Err() != nil {
+			return reading
+		}
+		reading = measureOne(ctx, request, name, target)
+		if reading.Status == "ok" {
+			break
+		}
+	}
+	return reading
 }
 
 func measureOne(ctx context.Context, request requester, name, target string) Reading {

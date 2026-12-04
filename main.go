@@ -36,6 +36,7 @@ func run(ctx context.Context) error {
 	tokenFile := flag.String("token-file", "", "file containing the pairing token")
 	binary := flag.String("mihomo", os.Getenv("MIHOMO_BIN"), "path to an installed Mihomo")
 	dataDir := flag.String("data-dir", "", "directory for the downloaded Mihomo binary")
+	privateHosts := flag.String("allow-private", "", "comma-separated private proxy IP addresses")
 	version := flag.Bool("version", false, "show Agent target and bundled Mihomo version")
 	flag.Parse()
 	target, err := currentTarget()
@@ -56,6 +57,10 @@ func run(ctx context.Context) error {
 		}
 		*token = strings.TrimSpace(string(body))
 	}
+	private, err := parsePrivateHosts(*privateHosts)
+	if err != nil {
+		return err
+	}
 	endpoint, err := endpointFor(*url, *token)
 	if err != nil {
 		return err
@@ -75,7 +80,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("准备 Mihomo 失败: %w", err)
 	}
-	return connectForever(ctx, endpoint, *token, mihomo.Runner{Binary: bin})
+	return connectForever(ctx, endpoint, *token, mihomo.Runner{Binary: bin}, private)
 }
 
 func currentTarget() (platform.Target, error) {
