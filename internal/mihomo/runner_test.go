@@ -46,6 +46,8 @@ func TestMeasureWithMihomo(t *testing.T) {
 	}
 	var requests atomic.Int32
 	var downloads atomic.Int32
+	var multiRequests atomic.Int32
+	allStreamsReady := make(chan struct{})
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect {
 			w.WriteHeader(http.StatusBadRequest)
@@ -69,6 +71,22 @@ func TestMeasureWithMihomo(t *testing.T) {
 			check.Body.Close()
 			if check.URL.Path == "/download" {
 				downloads.Add(1)
+				switch check.URL.Query().Get("bytes") {
+				case "3125000":
+					if multiRequests.Add(1) == 8 {
+						close(allStreamsReady)
+					}
+					// The requests must be in flight together, through the
+					// configured proxy, before the fixture sends any bytes.
+					select {
+					case <-allStreamsReady:
+					case <-time.After(5 * time.Second):
+						return
+					}
+				case "25000000":
+				default:
+					return
+				}
 				body := strings.Repeat("a", 64000)
 				fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
 				_ = buf.Flush()
@@ -104,8 +122,13 @@ func TestMeasureWithMihomo(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Status != "ok" || got[0].MS == 0 || requests.Load() == 0 {
 		t.Fatalf("readings = %+v, requests = %d, err = %v", got, requests.Load(), err)
 	}
-	got, err = runner.MeasureDownload(ctx, proxies)
+	got, err = runner.MeasureDownload(ctx, proxies, 1)
 	if err != nil || len(got) != 1 || got[0].Status != "ok" || got[0].BytesPerSecond <= 0 || downloads.Load() != 1 {
 		t.Fatalf("readings = %+v, downloads = %d, err = %v", got, downloads.Load(), err)
+	}
+	got, err = runner.MeasureDownload(ctx, proxies, 8)
+	if err != nil || len(got) != 1 || got[0].Status != "ok" || got[0].BytesPerSecond <= 0 ||
+		multiRequests.Load() != 8 || downloads.Load() != 9 {
+		t.Fatalf("readings = %+v, concurrent requests = %d, err = %v", got, multiRequests.Load(), err)
 	}
 }

@@ -22,6 +22,7 @@ const (
 	methodTCP      = "tcp"
 	methodICMP     = "icmp"
 	methodDownload = "download"
+	methodMulti    = "download-multi"
 )
 
 func measureEndpoints(ctx context.Context, method string, proxies []map[string]any) ([]mihomo.Reading, error) {

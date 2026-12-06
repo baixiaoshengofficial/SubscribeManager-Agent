@@ -34,14 +34,17 @@ type Runner struct {
 }
 
 func (r Runner) Measure(ctx context.Context, proxies []map[string]any) ([]Reading, error) {
-	return r.measure(ctx, proxies, false)
+	return r.measure(ctx, proxies, 0)
 }
 
-func (r Runner) MeasureDownload(ctx context.Context, proxies []map[string]any) ([]Reading, error) {
-	return r.measure(ctx, proxies, true)
+func (r Runner) MeasureDownload(ctx context.Context, proxies []map[string]any, streams int) ([]Reading, error) {
+	if streams != 1 && streams != 8 {
+		return nil, errors.New("无效的下载连接数")
+	}
+	return r.measure(ctx, proxies, streams)
 }
 
-func (r Runner) measure(ctx context.Context, proxies []map[string]any, download bool) ([]Reading, error) {
+func (r Runner) measure(ctx context.Context, proxies []map[string]any, streams int) ([]Reading, error) {
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	dir, err := os.MkdirTemp("", "sm-agent-probe-")
@@ -64,7 +67,7 @@ func (r Runner) measure(ctx context.Context, proxies []map[string]any, download 
 		"proxies": proxies, "rules": []string{"MATCH,DIRECT"},
 	}
 	var downloadProxies []*url.URL
-	if download {
+	if streams > 0 {
 		listeners, endpoints, err := downloadListeners(proxies, secret)
 		if err != nil {
 			return nil, err
@@ -106,12 +109,12 @@ func (r Runner) measure(ctx context.Context, proxies []map[string]any, download 
 	if err := awaitController(readyCtx, done, request, names); err != nil {
 		return nil, err
 	}
-	if download {
+	if streams > 0 {
 		target := r.DownloadURL
 		if target == "" {
 			target = defaultDownloadURL
 		}
-		return measureDownloads(runCtx, downloadProxies, target), nil
+		return measureDownloads(runCtx, downloadProxies, target, streams), nil
 	}
 	targets := []string{r.TestURL}
 	if r.TestURL == "" {

@@ -76,7 +76,7 @@ func connectForever(ctx context.Context, endpoint, ticket string, runner mihomo.
 			HTTPClient: client, Subprotocols: []string{protocol, "key." + ticket},
 			HTTPHeader: http.Header{
 				"X-Subscribe-Manager-Agent-Version": {agentVersion},
-				"X-Subscribe-Manager-Agent-Tests":   {methodTCP + "," + methodICMP + "," + methodDownload},
+				"X-Subscribe-Manager-Agent-Tests":   {methodTCP + "," + methodICMP + "," + methodDownload + "," + methodMulti},
 			},
 		})
 		cancel()
@@ -181,11 +181,17 @@ func runJob(ctx context.Context, next job, runner mihomo.Runner, private map[net
 		return performJob(ctx, next.Targets, next.Method, func(ctx context.Context, proxies []map[string]any) ([]mihomo.Reading, error) {
 			return measureEndpoints(ctx, next.Method, proxies)
 		}, private)
-	case methodDownload:
+	case methodDownload, methodMulti:
 		if len(next.Targets) != 1 {
 			return nil, errors.New("每次只对一个节点进行下载测速")
 		}
-		return performJob(ctx, next.Targets, next.Method, runner.MeasureDownload, private)
+		streams := 1
+		if next.Method == methodMulti {
+			streams = 8
+		}
+		return performJob(ctx, next.Targets, next.Method, func(ctx context.Context, proxies []map[string]any) ([]mihomo.Reading, error) {
+			return runner.MeasureDownload(ctx, proxies, streams)
+		}, private)
 	default:
 		return nil, errors.New("未知的测速方式")
 	}
