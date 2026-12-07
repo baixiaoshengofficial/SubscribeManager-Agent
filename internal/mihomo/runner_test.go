@@ -3,7 +3,6 @@ package mihomo
 import (
 	"context"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,31 +10,62 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
 func TestMeasureTriesAnotherProbeURL(t *testing.T) {
-	var targets []string
-	request := func(_ context.Context, path string) (*http.Response, error) {
-		u, err := url.Parse(path)
-		if err != nil {
-			return nil, err
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rejected":
+			w.WriteHeader(http.StatusForbidden)
+		case "/ok":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
 		}
-		if !strings.HasSuffix(u.Path, "/delay") {
-			const state = `{"extra":{"https://cp.cloudflare.com/generate_204":{"alive":false},"https://www.gstatic.com/generate_204":{"alive":true}}}`
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(state))}, nil
-		}
-		targets = append(targets, u.Query().Get("url"))
-		if len(targets) == 1 {
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"delay":19}`))}, nil
-		}
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"delay":48}`))}, nil
+	}))
+	defer proxy.Close()
+	endpoint, _ := url.Parse(proxy.URL)
+	first := latencyTarget{"http://test.example/rejected", http.StatusNoContent}
+	got := measureLatency(context.Background(), endpoint, []latencyTarget{first})
+	if got.Status != "probe_failed" || got.Stage != "site_http" || got.HTTPStatus != http.StatusForbidden {
+		t.Fatalf("rejected probe = %+v", got)
 	}
-	got := measureProxy(context.Background(), request, "test", []string{DefaultTestURL, fallbackTestURL})
-	if len(targets) != 2 || targets[0] != DefaultTestURL || targets[1] != fallbackTestURL || got.Status != "ok" || got.MS != 48 {
-		t.Fatalf("targets = %v, reading = %+v", targets, got)
+	second := latencyTarget{"http://test.example/ok", http.StatusNoContent}
+	if got = measureLatency(context.Background(), endpoint, []latencyTarget{first, second}); got.Status != "ok" {
+		t.Fatalf("fallback probe = %+v", got)
+	}
+}
+
+func TestDownloadUsesBoundedRequests(t *testing.T) {
+	var mu sync.Mutex
+	var sizes []string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := r.URL.Query().Get("bytes")
+		mu.Lock()
+		sizes = append(sizes, n)
+		mu.Unlock()
+		count, _ := strconv.Atoi(n)
+		if count > maxRequestBytes {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", n)
+		chunk := make([]byte, count)
+		_, _ = w.Write(chunk)
+	}))
+	defer proxy.Close()
+	endpoint, _ := url.Parse(proxy.URL)
+	const budget = 32_000_000
+	reading, bytes := measureDownload(context.Background(), endpoint, "http://test.example/download", 1, budget)
+	mu.Lock()
+	defer mu.Unlock()
+	if reading.Status != "ok" || bytes != budget || strings.Join(sizes, ",") != "25000000,7000000" {
+		t.Fatalf("reading = %+v, bytes = %d, sizes = %v", reading, bytes, sizes)
 	}
 }
 
@@ -77,14 +107,16 @@ func testMihomoTransport(t *testing.T, binary string, family string) {
 			check.Body.Close()
 			if check.URL.Path == "/download" {
 				downloads.Add(1)
-				switch check.URL.Query().Get("bytes") {
-				case "125000000":
+				if check.URL.Query().Get("bytes") != "25000000" {
+					fmt.Fprint(buf, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+					_ = buf.Flush()
+					return
+				}
+				if check.URL.Query().Get("case") == "multi" {
 					stream := multiRequests.Add(1)
 					if stream == 8 {
 						close(allStreamsReady)
 					}
-					// The requests must be in flight together, through the
-					// configured proxy, before the fixture sends any bytes.
 					select {
 					case <-allStreamsReady:
 					case <-time.After(5 * time.Second):
@@ -95,9 +127,6 @@ func testMihomoTransport(t *testing.T, binary string, family string) {
 						_ = buf.Flush()
 						return
 					}
-				case "25000000":
-				default:
-					return
 				}
 				body := strings.Repeat("a", 64000)
 				fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
@@ -147,6 +176,7 @@ func testMihomoTransport(t *testing.T, binary string, family string) {
 	if err != nil || len(got) != 1 || got[0].Status != "ok" || got[0].BytesPerSecond <= 0 || downloads.Load() != 1 {
 		t.Fatalf("readings = %+v, downloads = %d, err = %v", got, downloads.Load(), err)
 	}
+	runner.DownloadURL += "?case=multi"
 	got, err = runner.MeasureDownload(ctx, proxies, 8, 1_000_000_000)
 	if err != nil || len(got) != 1 || got[0].Status != "ok" || got[0].BytesPerSecond <= 0 ||
 		multiRequests.Load() != 8 || downloads.Load() != 9 {

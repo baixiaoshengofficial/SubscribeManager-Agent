@@ -70,6 +70,8 @@ func endpointFor(address, ticket string) (string, error) {
 
 func connectForever(ctx context.Context, endpoint, ticket string, runner mihomo.Runner, private map[netip.Addr]bool) error {
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	coreVersion := mihomo.RuntimeVersion(ctx, runner.Binary)
+	log.Printf("测速内核 Mihomo %s", coreVersion)
 	wait := time.Second
 	for ctx.Err() == nil {
 		dial, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -77,7 +79,8 @@ func connectForever(ctx context.Context, endpoint, ticket string, runner mihomo.
 			HTTPClient: client, Subprotocols: []string{protocol, "key." + ticket},
 			HTTPHeader: http.Header{
 				"X-Subscribe-Manager-Agent-Version": {agentVersion},
-				"X-Subscribe-Manager-Agent-Tests":   {methodTCP + "," + methodICMP + "," + methodDownload + "," + methodMulti + ",download-budget"},
+				"X-Subscribe-Manager-Agent-Tests":   {methodTCP + "," + methodICMP + "," + methodDownload + "," + methodMulti + ",chunked-download"},
+				"X-Subscribe-Manager-Agent-Core":    {coreVersion},
 			},
 		})
 		cancel()

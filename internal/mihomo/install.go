@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -21,6 +22,18 @@ import (
 
 const maxArchive = 64 << 20
 const maxExecutable = 80 << 20
+
+var versionPattern = regexp.MustCompile(`\bv\d+\.\d+\.\d+\b`)
+
+func RuntimeVersion(ctx context.Context, binary string) string {
+	check, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(check, binary, "-v").CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	return versionPattern.FindString(string(output))
+}
 
 func executableName(target platform.Target) string {
 	if target.OS == "windows" {
@@ -34,19 +47,37 @@ func Ensure(ctx context.Context, target platform.Target, override, dataDir strin
 		return exec.LookPath(override)
 	}
 	name := executableName(target)
-	if file, err := exec.LookPath(name); err == nil {
-		return file, nil
-	}
-	if target.OpenWrt {
-		if file, err := exec.LookPath("/etc/openclash/core/clash_meta"); err == nil {
-			return file, nil
-		}
-	}
 	dir := filepath.Join(dataDir, platform.CoreVersion)
 	dest := filepath.Join(dir, name)
 	if file, err := exec.LookPath(dest); err == nil {
 		return file, nil
 	}
+	candidates := []string{name}
+	if target.OpenWrt {
+		candidates = append(candidates, "/etc/openclash/core/clash_meta")
+	}
+	var fallback string
+	for _, candidate := range candidates {
+		file, err := exec.LookPath(candidate)
+		if err != nil {
+			continue
+		}
+		version := RuntimeVersion(ctx, file)
+		if version == platform.CoreVersion {
+			return file, nil
+		}
+		if version != "" && fallback == "" {
+			fallback = file
+		}
+	}
+	file, err := installManagedCore(ctx, target, dir, dest)
+	if err != nil && fallback != "" && ctx.Err() == nil {
+		return fallback, nil
+	}
+	return file, err
+}
+
+func installManagedCore(ctx context.Context, target platform.Target, dir, dest string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -65,7 +96,7 @@ func Ensure(ctx context.Context, target platform.Target, override, dataDir strin
 	if err := download(ctx, url, archive, target.SHA256); err != nil {
 		return "", err
 	}
-	staged := filepath.Join(temp, name)
+	staged := filepath.Join(temp, filepath.Base(dest))
 	if err := extract(archive, staged, extension); err != nil {
 		return "", err
 	}

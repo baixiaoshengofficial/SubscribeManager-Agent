@@ -8,11 +8,11 @@
 | macOS | Intel、Apple 芯片 |
 | Linux / OpenWrt | x86-64、ARM64、ARMv5/v6/v7、MIPS/MIPSEL（软浮点）、MIPS64/MIPS64EL、RISC-V 64 |
 
-Agent 会优先使用已安装的 Mihomo。可以用 `--mihomo` 指定路径，或在 OpenWrt 上使用已有的 OpenClash 内核。否则首次启动会从 Mihomo 的正式发布页下载对应内核并校验 SHA256。Agent 为测速单独启动临时内核进程，控制接口绑定到本机，TUN 关闭。
+Agent 会优先使用经过验证的 Mihomo 版本，首次需要时从正式发布页下载并校验 SHA256。下载失败时会尝试设备已有的 Mihomo 或 OpenClash 内核。可以用 `--mihomo` 指定路径，Agent 日志会记录实际版本。Agent 为测速单独启动临时内核进程，控制接口绑定到本机，TUN 关闭。
 
 长期运行时，可以把配对令牌放在仅运行 Agent 的账号可读的文件中，并用 `--token-file` 启动。Agent 主动连接 SubscribeManager 的 HTTPS 地址，断线会自动重连。
 
-代理延迟和下载测速通过所选节点发起。下载测速可选择单连接或 8 路并发，通过 Cloudflare 的下载端点测量吞吐量。各节点依次测速，每个节点可选择 25 MB、250 MB 或 1 GB 的下载上限。一次下载采样最长 10 秒。TCP 延迟测量 Agent 到节点端口的连接时间，ICMP 使用测速设备自带的 `ping` 或 `ping6`。
+代理延迟和下载测速通过所选节点发起。下载测速可选择单连接或 8 路并发，通过 Cloudflare 的下载端点测量吞吐量。各节点依次测速，每个节点可选择 25 MB、250 MB 或 1 GB 的下载上限。单次 HTTP 请求最多下载 25 MB，一轮下载采样最长 10 秒。TCP 延迟测量 Agent 到节点端口的连接时间，ICMP 使用测速设备自带的 `ping` 或 `ping6`。
 
 使用 Tailscale 地址或 MagicDNS 名称的节点时，运行 Agent 的设备应通过系统隧道加入 tailnet。Agent 从本机 Tailscale 客户端读取对端地址。
 

@@ -164,7 +164,10 @@ func performJob(ctx context.Context, targets []target, method string, measure me
 	}
 	var candidates []candidate
 	var proxies []map[string]any
-	var ids []int64
+	var origins []struct {
+		id     int64
+		family int
+	}
 	for _, target := range targets {
 		if target.NodeID < 1 || seen[target.NodeID] {
 			return nil, errors.New("测速任务包含不正确的节点")
@@ -224,7 +227,15 @@ func performJob(ctx context.Context, targets []target, method string, measure me
 			if index > 0 {
 				variant["name"] = name + "-" + strconv.Itoa(index+1)
 			}
-			proxies, ids = append(proxies, variant), append(ids, target.NodeID)
+			family := 4
+			if ip.Is6() {
+				family = 6
+			}
+			proxies = append(proxies, variant)
+			origins = append(origins, struct {
+				id     int64
+				family int
+			}{target.NodeID, family})
 		}
 	}
 	if len(proxies) == 0 {
@@ -234,14 +245,16 @@ func performJob(ctx context.Context, targets []target, method string, measure me
 	if err != nil {
 		return nil, err
 	}
-	if len(readings) != len(ids) {
+	if len(readings) != len(origins) {
 		return nil, errors.New("Mihomo 返回的测速结果不完整")
 	}
 	best := make(map[int64]mihomo.Reading)
 	for i, reading := range readings {
-		id := ids[i]
+		origin := origins[i]
+		id := origin.id
+		reading.IPFamily = origin.family
 		previous, found := best[id]
-		if !found || prefersReading(reading, previous) {
+		if !found || reading.BetterThan(previous) {
 			best[id] = reading
 		}
 	}
@@ -251,12 +264,4 @@ func performJob(ctx context.Context, targets []target, method string, measure me
 		}
 	}
 	return results, nil
-}
-
-func prefersReading(next, previous mihomo.Reading) bool {
-	if previous.Status == "ok" {
-		return next.Status == "ok" && next.MS < previous.MS
-	}
-	return next.Status == "ok" || next.Status == "probe_failed" ||
-		(next.Status == "timeout" && previous.Status == "unreachable")
 }

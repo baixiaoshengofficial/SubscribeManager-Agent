@@ -2,59 +2,40 @@ package mihomo
 
 import (
 	"context"
-	"errors"
 	"io"
-	"net"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
 
 const (
 	defaultDownloadBytes = 25_000_000
+	maxRequestBytes      = 25_000_000
 	minDownloadBytes     = 32_000
 	downloadLimit        = 10 * time.Second
 	defaultDownloadURL   = "https://speed.cloudflare.com/__down"
 )
 
-func downloadListeners(proxies []map[string]any, secret string) ([]map[string]any, []*url.URL, error) {
-	listeners := make([]map[string]any, 0, len(proxies))
-	endpoints := make([]*url.URL, 0, len(proxies))
-	for i, proxy := range proxies {
-		port, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-		if err != nil {
-			return nil, nil, err
-		}
-		defer port.Close()
-		listeners = append(listeners, map[string]any{
-			"name": "download-" + strconv.Itoa(i), "type": "http",
-			"listen": "127.0.0.1", "port": port.Addr().(*net.TCPAddr).Port,
-			"proxy": proxy["name"], "users": []map[string]string{{"username": "agent", "password": secret}},
-		})
-		endpoints = append(endpoints, &url.URL{
-			Scheme: "http", Host: port.Addr().String(), User: url.UserPassword("agent", secret),
-		})
-	}
-	return listeners, endpoints, nil
-}
-
 func measureDownloads(ctx context.Context, proxies []*url.URL, target string, streams int, budget int64) []Reading {
 	readings := make([]Reading, len(proxies))
 	remaining := budget
-	// All variants belong to one node. Each family shares the same total byte budget.
-	succeeded := false
 	for i, proxy := range proxies {
-		readings[i].Status = "unreachable"
-		if succeeded || remaining < minDownloadBytes || ctx.Err() != nil {
+		if remaining < minDownloadBytes || ctx.Err() != nil {
+			readings[i].Status = "unreachable"
 			continue
 		}
 		reading, used := measureDownload(ctx, proxy, target, streams, remaining)
 		readings[i] = reading
 		remaining -= used
-		succeeded = reading.Status == "ok"
+		if reading.Status == "ok" {
+			for j := i + 1; j < len(readings); j++ {
+				readings[j].Status = "unreachable"
+			}
+			break
+		}
 	}
 	return readings
 }
@@ -62,42 +43,38 @@ func measureDownloads(ctx context.Context, proxies []*url.URL, target string, st
 type downloadSample struct {
 	bytes         int64
 	start, finish time.Time
-	rejected      bool
+	failure       Reading
 }
 
 func measureDownload(ctx context.Context, proxy *url.URL, target string, streams int, budget int64) (Reading, int64) {
-	u, err := url.Parse(target)
-	if err != nil {
+	address, err := url.Parse(target)
+	if err != nil || address.Host == "" {
 		return Reading{Status: "invalid"}, 0
 	}
-	perStream := budget / int64(streams)
-	query := u.Query()
-	query.Set("bytes", strconv.FormatInt(perStream, 10))
-	u.RawQuery = query.Encode()
 	probe, cancel := context.WithTimeout(ctx, downloadLimit)
 	defer cancel()
-	httpClient := &http.Client{
-		// A separate CONNECT for each request keeps the streams independent.
-		Transport:     &http.Transport{Proxy: http.ProxyURL(proxy), DisableCompression: true, DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	defer httpClient.CloseIdleConnections()
 	samples := make([]downloadSample, streams)
 	var group sync.WaitGroup
 	for i := range samples {
+		allowance := budget / int64(streams)
+		if int64(i) < budget%int64(streams) {
+			allowance++
+		}
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			samples[i] = readDownload(probe, httpClient, u.String(), perStream)
+			samples[i] = downloadStream(probe, proxy, *address, allowance)
 		}()
 	}
 	group.Wait()
-	var bytes int64
+	var size int64
 	var first, last time.Time
-	var rejected bool
+	failure := Reading{Status: "unreachable"}
 	for _, sample := range samples {
-		bytes += sample.bytes
-		rejected = rejected || sample.rejected
+		size += sample.bytes
+		if sample.failure.Status != "" && sample.failure.BetterThan(failure) {
+			failure = sample.failure
+		}
 		if sample.bytes == 0 {
 			continue
 		}
@@ -108,33 +85,55 @@ func measureDownload(ctx context.Context, proxy *url.URL, target string, streams
 			last = sample.finish
 		}
 	}
-	if bytes >= minDownloadBytes && last.After(first) && ctx.Err() == nil {
-		return Reading{Status: "ok", BytesPerSecond: int64(float64(bytes) / last.Sub(first).Seconds())}, bytes
+	if size >= minDownloadBytes && last.After(first) && ctx.Err() == nil {
+		return Reading{Status: "ok", BytesPerSecond: int64(float64(size) / last.Sub(first).Seconds())}, size
 	}
-	if errors.Is(probe.Err(), context.DeadlineExceeded) {
-		return Reading{Status: "timeout"}, bytes
-	}
-	if rejected {
-		return Reading{Status: "probe_failed"}, bytes
-	}
-	return Reading{Status: "unreachable"}, bytes
+	return failure, size
 }
 
-func readDownload(ctx context.Context, client *http.Client, target string, limit int64) downloadSample {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return downloadSample{}
+func downloadStream(ctx context.Context, proxy *url.URL, target url.URL, budget int64) downloadSample {
+	probe := newProbeClient(proxy)
+	defer probe.client.CloseIdleConnections()
+	query := target.Query()
+	var sample downloadSample
+	for sample.bytes < budget && ctx.Err() == nil {
+		limit := min(budget-sample.bytes, maxRequestBytes)
+		query.Set("bytes", strconv.FormatInt(limit, 10))
+		target.RawQuery = query.Encode()
+		response, failure := probe.get(ctx, target.String())
+		if response == nil {
+			sample.failure = failure
+			break
+		}
+		format, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+		switch {
+		case response.StatusCode != http.StatusOK:
+			sample.failure = Reading{Status: "probe_failed", Stage: "site_http", HTTPStatus: response.StatusCode}
+		case format != "application/octet-stream":
+			sample.failure = Reading{Status: "probe_failed", Stage: "content_type", HTTPStatus: response.StatusCode}
+		}
+		if sample.failure.Status != "" {
+			response.Body.Close()
+			break
+		}
+		start := time.Now()
+		size, err := io.Copy(io.Discard, io.LimitReader(response.Body, limit))
+		response.Body.Close()
+		if size > 0 {
+			if sample.start.IsZero() {
+				sample.start = start
+			}
+			sample.bytes += size
+			sample.finish = time.Now()
+		}
+		if err != nil || size != limit {
+			if ctx.Err() == context.DeadlineExceeded {
+				sample.failure = Reading{Status: "timeout", Stage: "body"}
+			} else {
+				sample.failure = Reading{Status: "unreachable", Stage: "body"}
+			}
+			break
+		}
 	}
-	response, err := client.Do(request)
-	if err != nil {
-		return downloadSample{}
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK || !strings.HasPrefix(response.Header.Get("Content-Type"), "application/octet-stream") {
-		return downloadSample{rejected: true}
-	}
-	start := time.Now()
-	bytes, _ := io.Copy(io.Discard, io.LimitReader(response.Body, limit))
-	// Streams that stop early still contribute their measured payload.
-	return downloadSample{bytes: bytes, start: start, finish: time.Now()}
+	return sample
 }
