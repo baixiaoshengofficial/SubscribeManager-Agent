@@ -20,6 +20,7 @@ import (
 
 const DefaultTestURL = "https://cp.cloudflare.com/generate_204"
 const fallbackTestURL = "https://www.gstatic.com/generate_204"
+const appleTestURL = "https://www.apple.com/library/test/success.html"
 
 type Reading struct {
 	Status         string `json:"status"`
@@ -34,17 +35,25 @@ type Runner struct {
 }
 
 func (r Runner) Measure(ctx context.Context, proxies []map[string]any) ([]Reading, error) {
-	return r.measure(ctx, proxies, 0)
+	return r.measure(ctx, proxies, 0, 0)
 }
 
-func (r Runner) MeasureDownload(ctx context.Context, proxies []map[string]any, streams int) ([]Reading, error) {
+func (r Runner) MeasureDownload(ctx context.Context, proxies []map[string]any, streams int, budget int64) ([]Reading, error) {
 	if streams != 1 && streams != 8 {
 		return nil, errors.New("无效的下载连接数")
 	}
-	return r.measure(ctx, proxies, streams)
+	if budget == 0 {
+		budget = defaultDownloadBytes
+	}
+	switch budget {
+	case defaultDownloadBytes, 250_000_000, 1_000_000_000:
+		return r.measure(ctx, proxies, streams, budget)
+	default:
+		return nil, errors.New("无效的下载流量上限")
+	}
 }
 
-func (r Runner) measure(ctx context.Context, proxies []map[string]any, streams int) ([]Reading, error) {
+func (r Runner) measure(ctx context.Context, proxies []map[string]any, streams int, budget int64) ([]Reading, error) {
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	dir, err := os.MkdirTemp("", "sm-agent-probe-")
@@ -114,11 +123,11 @@ func (r Runner) measure(ctx context.Context, proxies []map[string]any, streams i
 		if target == "" {
 			target = defaultDownloadURL
 		}
-		return measureDownloads(runCtx, downloadProxies, target, streams), nil
+		return measureDownloads(runCtx, downloadProxies, target, streams, budget), nil
 	}
 	targets := []string{r.TestURL}
 	if r.TestURL == "" {
-		targets = []string{DefaultTestURL, fallbackTestURL}
+		targets = []string{DefaultTestURL, fallbackTestURL, appleTestURL}
 	}
 	values := make([]Reading, len(proxies))
 	var wg sync.WaitGroup
@@ -181,9 +190,12 @@ func measureProxy(ctx context.Context, request requester, name string, targets [
 		if ctx.Err() != nil {
 			return reading
 		}
-		reading = measureOne(ctx, request, name, target)
-		if reading.Status == "ok" {
-			break
+		next := measureOne(ctx, request, name, target)
+		if next.Status == "ok" {
+			return next
+		}
+		if reading.Status == "unreachable" || next.Status == "probe_failed" {
+			reading = next
 		}
 	}
 	return reading
@@ -193,7 +205,11 @@ func measureOne(ctx context.Context, request requester, name, target string) Rea
 	ctx, cancel := context.WithTimeout(ctx, 6500*time.Millisecond)
 	defer cancel()
 	proxyPath := "/proxies/" + url.PathEscape(name)
-	params := url.Values{"url": {target}, "timeout": {"5000"}, "expected": {"204"}}
+	expected := "204"
+	if target == appleTestURL {
+		expected = "200"
+	}
+	params := url.Values{"url": {target}, "timeout": {"5000"}, "expected": {expected}}
 	res, err := request(ctx, proxyPath+"/delay?"+params.Encode())
 	if errors.Is(err, context.DeadlineExceeded) {
 		return Reading{Status: "timeout"}
@@ -215,7 +231,7 @@ func measureOne(ctx context.Context, request requester, name, target string) Rea
 		return Reading{Status: "unreachable"}
 	}
 	if rejectedByProbe(ctx, request, proxyPath, target) {
-		return Reading{Status: "unreachable"}
+		return Reading{Status: "probe_failed"}
 	}
 	return Reading{Status: "ok", MS: payload.Delay}
 }

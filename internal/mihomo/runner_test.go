@@ -44,11 +44,17 @@ func TestMeasureWithMihomo(t *testing.T) {
 	if binary == "" {
 		t.Skip("set MIHOMO_TEST_BIN to exercise a real Mihomo process")
 	}
+	for _, family := range []string{"tcp4", "tcp6"} {
+		t.Run(family, func(t *testing.T) { testMihomoTransport(t, binary, family) })
+	}
+}
+
+func testMihomoTransport(t *testing.T, binary string, family string) {
 	var requests atomic.Int32
 	var downloads atomic.Int32
 	var multiRequests atomic.Int32
 	allStreamsReady := make(chan struct{})
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	proxy := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -72,8 +78,9 @@ func TestMeasureWithMihomo(t *testing.T) {
 			if check.URL.Path == "/download" {
 				downloads.Add(1)
 				switch check.URL.Query().Get("bytes") {
-				case "3125000":
-					if multiRequests.Add(1) == 8 {
+				case "125000000":
+					stream := multiRequests.Add(1)
+					if stream == 8 {
 						close(allStreamsReady)
 					}
 					// The requests must be in flight together, through the
@@ -81,6 +88,11 @@ func TestMeasureWithMihomo(t *testing.T) {
 					select {
 					case <-allStreamsReady:
 					case <-time.After(5 * time.Second):
+						return
+					}
+					if stream == 1 {
+						fmt.Fprint(buf, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+						_ = buf.Flush()
 						return
 					}
 				case "25000000":
@@ -103,6 +115,15 @@ func TestMeasureWithMihomo(t *testing.T) {
 			}
 		}
 	}))
+	if family == "tcp6" {
+		proxy.Listener.Close()
+		listener, err := net.Listen("tcp6", "[::1]:0")
+		if err != nil {
+			t.Skipf("IPv6 loopback unavailable: %v", err)
+		}
+		proxy.Listener = listener
+	}
+	proxy.Start()
 	defer proxy.Close()
 	host, portText, err := net.SplitHostPort(proxy.Listener.Addr().String())
 	if err != nil {
@@ -122,11 +143,11 @@ func TestMeasureWithMihomo(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Status != "ok" || got[0].MS == 0 || requests.Load() == 0 {
 		t.Fatalf("readings = %+v, requests = %d, err = %v", got, requests.Load(), err)
 	}
-	got, err = runner.MeasureDownload(ctx, proxies, 1)
+	got, err = runner.MeasureDownload(ctx, proxies, 1, 0)
 	if err != nil || len(got) != 1 || got[0].Status != "ok" || got[0].BytesPerSecond <= 0 || downloads.Load() != 1 {
 		t.Fatalf("readings = %+v, downloads = %d, err = %v", got, downloads.Load(), err)
 	}
-	got, err = runner.MeasureDownload(ctx, proxies, 8)
+	got, err = runner.MeasureDownload(ctx, proxies, 8, 1_000_000_000)
 	if err != nil || len(got) != 1 || got[0].Status != "ok" || got[0].BytesPerSecond <= 0 ||
 		multiRequests.Load() != 8 || downloads.Load() != 9 {
 		t.Fatalf("readings = %+v, concurrent requests = %d, err = %v", got, multiRequests.Load(), err)

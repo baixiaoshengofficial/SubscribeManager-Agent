@@ -108,6 +108,41 @@ func TestTailnetNeedsSystemTunnel(t *testing.T) {
 	}
 }
 
+func TestProbeKeepsAnAlternateAddressPerFamily(t *testing.T) {
+	raw := []string{"2606:4700::1111", "8.8.8.8", "2606:4700::1111", "1.1.1.1", "2001:4860::8888", "10.0.0.8"}
+	var ips []netip.Addr
+	for _, address := range raw {
+		ips = append(ips, netip.MustParseAddr(address))
+	}
+	policy := addressPolicy{peers: func() tailnetPeers { return tailnetPeers{} }}
+	got := permittedAddresses(context.Background(), ips, policy)
+	want := []netip.Addr{ips[1], ips[0], ips[3], ips[4]}
+	if len(got) != len(want) {
+		t.Fatalf("addresses = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("addresses = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestIPv6PingReplyMatchesCanonicalAddress(t *testing.T) {
+	ip := netip.MustParseAddr("2606:4700::1111")
+	for _, line := range []string{
+		"64 bytes from 2606:4700:0000:0000:0000:0000:0000:1111: icmp_seq=1 time=2.2 ms",
+		"Reply from 2606:4700::1111: time=2ms",
+		"64 bytes from endpoint.example (2606:4700::1111): icmp_seq=1 time=2.2 ms",
+	} {
+		if !pingReplyFrom(line, ip) {
+			t.Errorf("did not match %q", line)
+		}
+	}
+	if pingReplyFrom("64 bytes from 2606:4700::11112: time=2ms", ip) {
+		t.Fatal("matched an address that only shares the requested address's prefix")
+	}
+}
+
 func TestTailnetRecognizesOnlyCurrentDirectLANEndpoints(t *testing.T) {
 	peers := parseTailnet([]byte(`{
 		"BackendState": "Running", "TUN": true,

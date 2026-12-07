@@ -112,30 +112,41 @@ func resolve(ctx context.Context, host string, policy addressPolicy) addressResu
 			}
 		}
 	}
-	var ipv4, ipv6 netip.Addr
-	for _, ip := range addresses {
-		if ip.Is4() && ipv4.IsValid() || ip.Is6() && ipv6.IsValid() || !policy.allows(ctx, ip) {
-			continue
-		}
-		if ip.Is4() {
-			ipv4 = ip
-		} else {
-			ipv6 = ip
-		}
-		if ipv4.IsValid() && ipv6.IsValid() {
-			break
-		}
-	}
-	allowed := make([]netip.Addr, 0, 2)
-	for _, ip := range []netip.Addr{ipv4, ipv6} {
-		if ip.IsValid() {
-			allowed = append(allowed, ip)
-		}
-	}
+	allowed := permittedAddresses(ctx, addresses, policy)
 	if len(allowed) == 0 {
 		return addressResult{status: "restricted"}
 	}
 	return addressResult{ips: allowed}
+}
+
+func permittedAddresses(ctx context.Context, addresses []netip.Addr, policy addressPolicy) []netip.Addr {
+	const perFamily = 2
+	var ipv4, ipv6 []netip.Addr
+	seen := make(map[netip.Addr]bool)
+	for _, ip := range addresses {
+		family := &ipv4
+		if ip.Is6() {
+			family = &ipv6
+		}
+		if len(*family) == perFamily || seen[ip] || !policy.allows(ctx, ip) {
+			continue
+		}
+		seen[ip] = true
+		*family = append(*family, ip)
+		if len(ipv4) == perFamily && len(ipv6) == perFamily {
+			break
+		}
+	}
+	allowed := make([]netip.Addr, 0, len(ipv4)+len(ipv6))
+	for i := 0; i < perFamily; i++ {
+		if i < len(ipv4) {
+			allowed = append(allowed, ipv4[i])
+		}
+		if i < len(ipv6) {
+			allowed = append(allowed, ipv6[i])
+		}
+	}
+	return allowed
 }
 
 func performJob(ctx context.Context, targets []target, method string, measure measureFunc, private map[netip.Addr]bool) ([]result, error) {
@@ -230,7 +241,7 @@ func performJob(ctx context.Context, targets []target, method string, measure me
 	for i, reading := range readings {
 		id := ids[i]
 		previous, found := best[id]
-		if !found || (reading.Status == "ok" && (previous.Status != "ok" || reading.MS < previous.MS)) {
+		if !found || prefersReading(reading, previous) {
 			best[id] = reading
 		}
 	}
@@ -240,4 +251,12 @@ func performJob(ctx context.Context, targets []target, method string, measure me
 		}
 	}
 	return results, nil
+}
+
+func prefersReading(next, previous mihomo.Reading) bool {
+	if previous.Status == "ok" {
+		return next.Status == "ok" && next.MS < previous.MS
+	}
+	return next.Status == "ok" || next.Status == "probe_failed" ||
+		(next.Status == "timeout" && previous.Status == "unreachable")
 }

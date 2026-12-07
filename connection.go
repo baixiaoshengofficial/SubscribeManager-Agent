@@ -28,10 +28,11 @@ type target struct {
 }
 
 type job struct {
-	Type    string   `json:"type"`
-	ID      string   `json:"id"`
-	Method  string   `json:"method"`
-	Targets []target `json:"targets"`
+	Type          string   `json:"type"`
+	ID            string   `json:"id"`
+	Method        string   `json:"method"`
+	DownloadBytes int64    `json:"downloadBytes"`
+	Targets       []target `json:"targets"`
 }
 
 type result struct {
@@ -76,7 +77,7 @@ func connectForever(ctx context.Context, endpoint, ticket string, runner mihomo.
 			HTTPClient: client, Subprotocols: []string{protocol, "key." + ticket},
 			HTTPHeader: http.Header{
 				"X-Subscribe-Manager-Agent-Version": {agentVersion},
-				"X-Subscribe-Manager-Agent-Tests":   {methodTCP + "," + methodICMP + "," + methodDownload + "," + methodMulti},
+				"X-Subscribe-Manager-Agent-Tests":   {methodTCP + "," + methodICMP + "," + methodDownload + "," + methodMulti + ",download-budget"},
 			},
 		})
 		cancel()
@@ -147,7 +148,11 @@ func handleConnection(parent context.Context, conn *websocket.Conn, runner mihom
 		case <-ctx.Done():
 			return <-disconnected
 		case next := <-queue:
-			probeCtx, stop := context.WithTimeout(ctx, 25*time.Second)
+			deadline := 25 * time.Second
+			if next.Method == methodDownload || next.Method == methodMulti {
+				deadline = 55 * time.Second
+			}
+			probeCtx, stop := context.WithTimeout(ctx, deadline)
 			results, err := runJob(probeCtx, next, runner, private)
 			stop()
 			if ctx.Err() != nil {
@@ -190,7 +195,7 @@ func runJob(ctx context.Context, next job, runner mihomo.Runner, private map[net
 			streams = 8
 		}
 		return performJob(ctx, next.Targets, next.Method, func(ctx context.Context, proxies []map[string]any) ([]mihomo.Reading, error) {
-			return runner.MeasureDownload(ctx, proxies, streams)
+			return runner.MeasureDownload(ctx, proxies, streams, next.DownloadBytes)
 		}, private)
 	default:
 		return nil, errors.New("未知的测速方式")

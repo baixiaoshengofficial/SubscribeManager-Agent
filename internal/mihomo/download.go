@@ -14,10 +14,10 @@ import (
 )
 
 const (
-	maxDownloadBytes   = 25_000_000
-	minDownloadBytes   = 32_000
-	downloadLimit      = 8 * time.Second
-	defaultDownloadURL = "https://speed.cloudflare.com/__down"
+	defaultDownloadBytes = 25_000_000
+	minDownloadBytes     = 32_000
+	downloadLimit        = 10 * time.Second
+	defaultDownloadURL   = "https://speed.cloudflare.com/__down"
 )
 
 func downloadListeners(proxies []map[string]any, secret string) ([]map[string]any, []*url.URL, error) {
@@ -41,9 +41,9 @@ func downloadListeners(proxies []map[string]any, secret string) ([]map[string]an
 	return listeners, endpoints, nil
 }
 
-func measureDownloads(ctx context.Context, proxies []*url.URL, target string, streams int) []Reading {
+func measureDownloads(ctx context.Context, proxies []*url.URL, target string, streams int, budget int64) []Reading {
 	readings := make([]Reading, len(proxies))
-	remaining := int64(maxDownloadBytes)
+	remaining := budget
 	// All variants belong to one node. Each family shares the same total byte budget.
 	succeeded := false
 	for i, proxy := range proxies {
@@ -62,7 +62,7 @@ func measureDownloads(ctx context.Context, proxies []*url.URL, target string, st
 type downloadSample struct {
 	bytes         int64
 	start, finish time.Time
-	ok            bool
+	rejected      bool
 }
 
 func measureDownload(ctx context.Context, proxy *url.URL, target string, streams int, budget int64) (Reading, int64) {
@@ -94,13 +94,13 @@ func measureDownload(ctx context.Context, proxy *url.URL, target string, streams
 	group.Wait()
 	var bytes int64
 	var first, last time.Time
-	completed := 0
+	var rejected bool
 	for _, sample := range samples {
 		bytes += sample.bytes
-		if !sample.ok {
+		rejected = rejected || sample.rejected
+		if sample.bytes == 0 {
 			continue
 		}
-		completed++
 		if first.IsZero() || sample.start.Before(first) {
 			first = sample.start
 		}
@@ -108,11 +108,14 @@ func measureDownload(ctx context.Context, proxy *url.URL, target string, streams
 			last = sample.finish
 		}
 	}
-	if completed == streams && bytes >= minDownloadBytes && last.After(first) && ctx.Err() == nil {
+	if bytes >= minDownloadBytes && last.After(first) && ctx.Err() == nil {
 		return Reading{Status: "ok", BytesPerSecond: int64(float64(bytes) / last.Sub(first).Seconds())}, bytes
 	}
 	if errors.Is(probe.Err(), context.DeadlineExceeded) {
 		return Reading{Status: "timeout"}, bytes
+	}
+	if rejected {
+		return Reading{Status: "probe_failed"}, bytes
 	}
 	return Reading{Status: "unreachable"}, bytes
 }
@@ -128,11 +131,10 @@ func readDownload(ctx context.Context, client *http.Client, target string, limit
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK || !strings.HasPrefix(response.Header.Get("Content-Type"), "application/octet-stream") {
-		return downloadSample{}
+		return downloadSample{rejected: true}
 	}
 	start := time.Now()
-	bytes, err := io.Copy(io.Discard, io.LimitReader(response.Body, limit))
-	// A time-limited response can still contribute its received payload.
-	ok := bytes > 0 && (err == nil || errors.Is(ctx.Err(), context.DeadlineExceeded))
-	return downloadSample{bytes: bytes, start: start, finish: time.Now(), ok: ok}
+	bytes, _ := io.Copy(io.Discard, io.LimitReader(response.Body, limit))
+	// Streams that stop early still contribute their measured payload.
+	return downloadSample{bytes: bytes, start: start, finish: time.Now()}
 }

@@ -76,7 +76,11 @@ func icmpPing(ctx context.Context, ip netip.Addr) mihomo.Reading {
 		}
 	case "linux":
 		if ip.Is6() {
-			args = append(args, "-6")
+			if _, err := exec.LookPath("ping6"); err == nil {
+				command = "ping6"
+			} else {
+				args = append(args, "-6")
+			}
 		}
 	}
 	cmd := exec.CommandContext(ctx, command, append(args, ip.String())...)
@@ -97,7 +101,7 @@ func icmpPing(ctx context.Context, ip netip.Addr) mihomo.Reading {
 	for _, line := range strings.Split(string(out), "\n") {
 		// Native ping may exit successfully for a destination-unreachable
 		// reply. Require a reply line with the target IP and a measured RTT.
-		if !strings.Contains(line, ip.String()) {
+		if !pingReplyFrom(line, ip) {
 			continue
 		}
 		match := pingTime.FindStringSubmatch(line)
@@ -109,4 +113,15 @@ func icmpPing(ctx context.Context, ip netip.Addr) mihomo.Reading {
 		}
 	}
 	return mihomo.Reading{Status: "unreachable"}
+}
+
+func pingReplyFrom(line string, ip netip.Addr) bool {
+	for _, field := range strings.Fields(line) {
+		for _, address := range []string{field, strings.TrimSuffix(field, ":")} {
+			if parsed, err := netip.ParseAddr(strings.Trim(address, "()[]")); err == nil && parsed.Unmap() == ip.Unmap() {
+				return true
+			}
+		}
+	}
+	return false
 }

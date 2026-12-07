@@ -162,7 +162,11 @@ func (peers tailnetPeers) allowsPrivate(ctx context.Context, ip netip.Addr) bool
 	}
 	lookup, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(lookup, "ip", "route", "get", ip.String()).Output()
+	args := []string{"route", "get", ip.String()}
+	if ip.Is6() {
+		args = append([]string{"-6"}, args...)
+	}
+	out, err := exec.CommandContext(lookup, "ip", args...).Output()
 	if err != nil {
 		return false
 	}
